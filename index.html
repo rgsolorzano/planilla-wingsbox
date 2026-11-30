@@ -8398,6 +8398,60 @@ function propCapturarFilas(){
     ov: ovs[i] ? ovs[i].value : '' }));
 }
 
+/* ── VENDEDOR DE IDBI POR OV (modo base) ──────────────────────────────────
+   El OV de la propina («005631») es la orden «OV-005631» de las ventas de
+   IDBI: quitando «OV-» y pasando ambos a número se corresponden 1 a 1. La
+   base devuelve el campo VENDEDOR de cada OV que se le pide
+   (core.vendedores_por_ov, db/59). Se piden solo los OV que están en
+   pantalla, se recuerdan 5 minutos (una orden puede llegar de IDBI un rato
+   después de registrar la propina) y se pintan en sus celdas SIN repintar
+   la pantalla, para no borrar lo que se esté escribiendo en el formulario. */
+const PROP_VEND_VIGENCIA_MS = 5 * 60 * 1000;
+const propVendCache = new Map();     // número sin ceros → { v: nombre | '' (sin vendedor) | null (no encontrado), t }
+let propVendEnVuelo = false;
+function ovNumero(ov){
+  const s = ovNormalizar(ov);
+  if(!/^\d{1,15}$/.test(s)) return null;
+  const t = s.replace(/^0+/, '');
+  return t || null;
+}
+function propVendedorCelda(ov){
+  const n = ovNumero(ov);
+  if(!n) return '<span style="color:var(--c-muted)">—</span>';
+  const c = propVendCache.get(n);
+  if(!c) return '<span style="color:var(--c-muted);font-style:italic">…</span>';
+  if(c.v === null) return '<span style="color:#b91c1c;background:#fee2e2;padding:1px 6px;border-radius:4px;font-size:11px;white-space:nowrap" '+
+    'title="Este OV no aparece en las ventas de IDBI. Revisa que esté bien escrito; si la venta es de hace unos minutos, puede que aún no haya llegado (se sincroniza cada 10 minutos).">OV no encontrado</span>';
+  if(c.v === '') return '<span style="color:var(--c-muted)">(sin vendedor)</span>';
+  return String(c.v).replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
+}
+function propPintarVendedores(){
+  document.querySelectorAll('#page-propinas td[data-ov-vend]').forEach(td=>{ td.innerHTML = propVendedorCelda(td.dataset.ovVend); });
+}
+async function propCargarVendedores(ovs){
+  if(!leyendoDeLaBase() || propVendEnVuelo) return;
+  const ahora = Date.now();
+  const faltan = [...new Set(ovs.map(ovNumero).filter(Boolean))]
+    .filter(n=>{ const c = propVendCache.get(n); return !c || ahora - c.t > PROP_VEND_VIGENCIA_MS; });
+  if(!faltan.length) return;
+  propVendEnVuelo = true;
+  try{
+    const sb = await sbCliente();
+    for(let i = 0; i < faltan.length; i += 2000){
+      const lote = faltan.slice(i, i + 2000);
+      const { data, error } = await sb.schema('core').rpc('vendedores_por_ov', { p_ovs: lote });
+      if(error) throw new Error(error.message);
+      const t = Date.now();
+      lote.forEach(n=>{ const v = data ? data[n] : undefined; propVendCache.set(n, { v: (v === undefined ? null : String(v)), t }); });
+    }
+  }catch(e){
+    console.warn('[Propinas] No se pudo leer el vendedor de IDBI:', e && e.message ? e.message : e);
+  }finally{
+    propVendEnVuelo = false;
+  }
+  propPintarVendedores();
+}
+
 RENDERERS.propinas = function(){
   const el=document.getElementById('page-propinas');
   const meseros=propMeseroPadron();
@@ -8424,6 +8478,8 @@ RENDERERS.propinas = function(){
     .filter(it=> !propFilter.tipo || it.tipo===propFilter.tipo);
   // El orden se aplica DESPUÉS de los filtros, sobre los registros ya visibles.
   const list=propOrdenar(listaFiltrada);
+  // Columna «Vendedor (IDBI)»: solo en modo base (las ventas viven en la base).
+  const conVend = leyendoDeLaBase();
 
   const formularioHtml = ed ? `
     <div class="card">
@@ -8504,7 +8560,7 @@ RENDERERS.propinas = function(){
         Nada de esto altera los registros guardados ni los totales del <b>Consolidado Propinas</b>, que sigue usando el historial completo.</p>
       ${propFiltroToolbar(propFilter)}
       <div class="table-wrap"><table>
-        <thead><tr><th>Fecha</th>${thOrd('mesero','Mesero','')}${thOrd('tipo','Tipo','')}${thOrd('monto','Monto','num')}${thOrd('ov','OV','')}<th class="num">Aporte a base</th><th>Acciones</th></tr></thead>
+        <thead><tr><th>Fecha</th>${thOrd('mesero','Mesero','')}${thOrd('tipo','Tipo','')}${thOrd('monto','Monto','num')}${thOrd('ov','OV','')}${conVend?'<th title="Campo VENDEDOR de la orden en IDBI (ventas), buscado por el OV">Vendedor (IDBI)</th>':''}<th class="num">Aporte a base</th><th>Acciones</th></tr></thead>
         <tbody>${list.length? list.map(it=>{
           const aporte=calcularTotalBasePropinas({[it.tipo]: it.monto});
           const ov=ovNormalizar(it.ov);
@@ -8512,9 +8568,10 @@ RENDERERS.propinas = function(){
             <td><span class="badge ${TIPO_PROPINA_BADGE[it.tipo]||'b-extra'}">${TIPO_PROPINA_LABEL[it.tipo]||it.tipo}</span></td>
             <td class="num">${money(it.monto)}</td>
             <td>${ov ? `<code>${ov}</code>` : `<span style="color:var(--c-muted)" title="Registro anterior al campo OV">—</span>`}</td>
+            ${conVend ? `<td data-ov-vend="${ov}" style="font-size:11px">${propVendedorCelda(ov)}</td>` : ''}
             <td class="num"><b>${money(aporte)}</b></td>
             <td><button class="btn-icon" onclick="propEdit('${it.itemId}')">✏️</button> <button class="btn-icon del" onclick="propDel('${it.itemId}')">🗑️</button></td></tr>`;
-        }).join('') : `<tr><td colspan="7" class="empty">Sin propinas para el filtro aplicado.</td></tr>`}</tbody>
+        }).join('') : `<tr><td colspan="${conVend?8:7}" class="empty">Sin propinas para el filtro aplicado.</td></tr>`}</tbody>
         ${(()=>{
           /* FILA DE TOTALES — suma de los registros VISIBLES (los que quedan
              tras mesero + tipo + fechas), nunca del historial completo. Se
@@ -8538,6 +8595,7 @@ RENDERERS.propinas = function(){
             <td colspan="3" style="${estilo};text-align:left">TOTAL <span style="font-weight:600;font-size:11px;color:#6d28d9">(${list.length} registro${list.length===1?'':'s'} visible${list.length===1?'':'s'})</span></td>
             <td class="num" style="${estilo}">${money(totMonto)}</td>
             <td style="${estilo}"></td>
+            ${conVend ? `<td style="${estilo}"></td>` : ''}
             <td class="num" style="${estilo}">${money(totAporte)}</td>
             <td style="${estilo}"></td>
           </tr></tfoot>`;
@@ -8545,6 +8603,7 @@ RENDERERS.propinas = function(){
       </table></div>
     </div>`;
 
+  if(conVend) propCargarVendedores(list.map(it=>it.ov));
   const prApplyF=()=>{ propFilter={emp:document.getElementById('prFEmp').value,
     tipo:document.getElementById('prFTipo').value,
     desde:document.getElementById('prFDesde').value, hasta:document.getElementById('prFHasta').value}; RENDERERS.propinas(); };
@@ -18709,7 +18768,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-11-27.6';
+const APP_VERSION = '2026-11-30.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
