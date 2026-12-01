@@ -12376,14 +12376,14 @@ function rendimientoDe(ins, fecha){
    Promedio simple de los rendimientos diarios VÁLIDOS dentro de la ventana
    móvil de un mes que termina ayer (rangoUlt1MesHastaAyer), con el filtro de
    plausibilidad pedido:
-     se incluye solo si   25 < rendimiento <= 150
+     se incluye solo si   25 < rendimiento <= 200   (hasta el 2026-12-01 era 150)
    El límite inferior es EXCLUYENTE (25 no entra) y el superior INCLUYENTE
-   (150 sí entra). Al exigir r > 25 quedan descartados por construcción los
+   (200 sí entra). Al exigir r > 25 quedan descartados por construcción los
    valores nulos, negativos y cero, igual que los no numéricos.
    Sin ninguna medición válida devuelve prom:null → celda VACÍA (no 0).
    La ventana es independiente del rango que el usuario tenga seleccionado. */
 const PROM_REND_MIN_EXCL = 25;    // excluido
-const PROM_REND_MAX_INCL = 150;   // incluido
+const PROM_REND_MAX_INCL = 200;   // incluido (antes 150)
 function promRendimiento1Mes(ins){
   const R = rangoUlt1MesHastaAyer();
   let suma = 0, n = 0;
@@ -18768,7 +18768,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-11-30.1';
+const APP_VERSION = '2026-12-01.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
