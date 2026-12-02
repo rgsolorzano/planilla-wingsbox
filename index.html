@@ -5982,7 +5982,10 @@ const RI_VIGENCIA_MS = 5 * 60 * 1000;
 
 async function riCargarTarjeta(lunes){
   const c = riCache.get(lunes);
-  if(c && (c.cargando || (!c.error && Date.now() - c.t < RI_VIGENCIA_MS))) return;
+  /* Un fallo NO se reintenta solo: el repintado tras el fallo volvería a
+     pedirlo sin fin (pasó: con la función aún no instalada en la base, la
+     página repetía la consulta en bucle). Se reintenta con «Reintentar». */
+  if(c && (c.cargando || c.error || Date.now() - c.t < RI_VIGENCIA_MS)) return;
   riCache.set(lunes, { ...(c || {}), cargando:true });
   try{
     const sb = await sbCliente();
@@ -18870,7 +18873,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-02.2';
+const APP_VERSION = '2026-12-02.3';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
