@@ -719,6 +719,7 @@
     <section class="page" id="page-evolucionGastos"></section>
     <section class="page" id="page-cotejos"></section>
     <section class="page" id="page-remarketing"></section>
+    <section class="page" id="page-reportesInternos"></section>
     <section class="page" id="page-salonAdmin"></section>
     <section class="page" id="page-invDiarioSalon"></section>
     <section class="page" id="page-menajeAdmin"></section>
@@ -5953,6 +5954,101 @@ RENDERERS.remarketing = function(){
   };
   const bg = document.getElementById('rmSave');
   if(bg) bg.onclick = ()=> rmGuardar();
+};
+
+/* ════════════════════════════════════════════════════════════════════════
+   MÓDULO ANALÍTICA — REPORTES INTERNOS
+   ------------------------------------------------------------------------
+   Cálculos específicos sobre las ventas de la base. Cada reporte es una
+   entrada de RI_REPORTES; el selector de arriba elige cuál se muestra.
+
+   1 · % de ventas con tarjeta por vendedor (db/60). Una fila = un PAGO, como
+       en «Cuadre de dinero» de IDBI. Semana de lunes a domingo, por día
+       operativo (lo cobrado de madrugada cuenta para el día anterior).
+   ════════════════════════════════════════════════════════════════════════ */
+const RI_REPORTES = [
+  { id:'tarjetaVendedor', nombre:'% de ventas con tarjeta por vendedor' },
+];
+let riReporte = 'tarjetaVendedor';
+// Lunes de la semana de una fecha 'YYYY-MM-DD' (aritmética de calendario, sin zona horaria).
+function riLunes(f){
+  const d = new Date(Date.UTC(+f.slice(0,4), +f.slice(5,7)-1, +f.slice(8,10)));
+  const dow = (d.getUTCDay() + 6) % 7;            // 0 = lunes
+  return fechaMasDias(f, -dow);
+}
+let riSemana = fechaMasDias(riLunes(fechaEnLima()), -7);   // por defecto: la semana pasada, completa
+const riCache = new Map();                                 // lunes → { filas, t, error }
+const RI_VIGENCIA_MS = 5 * 60 * 1000;
+
+async function riCargarTarjeta(lunes){
+  const c = riCache.get(lunes);
+  if(c && (c.cargando || (!c.error && Date.now() - c.t < RI_VIGENCIA_MS))) return;
+  riCache.set(lunes, { ...(c || {}), cargando:true });
+  try{
+    const sb = await sbCliente();
+    const { data, error } = await sb.schema('core').rpc('ventas_tarjeta_por_vendedor', { p_desde: lunes, p_hasta: fechaMasDias(lunes, 6) });
+    if(error) throw new Error(error.message);
+    riCache.set(lunes, { filas: Array.isArray(data) ? data : [], t: Date.now(), error:null, cargando:false });
+  }catch(e){
+    riCache.set(lunes, { filas: (c && c.filas) || null, t: Date.now(), error: (e && e.message) || String(e), cargando:false });
+  }
+  if(currentPage === 'reportesInternos' && riSemana === lunes) RENDERERS.reportesInternos();
+}
+
+function riTablaTarjeta(lunes){
+  const c = riCache.get(lunes);
+  if(!leyendoDeLaBase()) return `<div class="empty">Este reporte usa las ventas de la base: no está disponible en modo hoja.</div>`;
+  if(!c || (c.cargando && !c.filas)) return `<div class="empty">⏳ Calculando…</div>`;
+  if(c.error && !c.filas) return `<div class="empty" style="color:var(--red)">No se pudo calcular: ${c.error} <button class="btn btn-ghost btn-sm" onclick="riCache.delete('${lunes}');RENDERERS.reportesInternos()">🔄 Reintentar</button></div>`;
+  const filas = c.filas || [];
+  if(!filas.length) return `<div class="empty">Sin ventas cerradas en esta semana.</div>`;
+  const pct = (a, b) => b ? (100 * a / b) : null;
+  const fmtPct = v => v === null ? '—' : v.toLocaleString('es-PE', { minimumFractionDigits:1, maximumFractionDigits:1 }) + ' %';
+  const esc = t => String(t).replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
+  const tot = filas.reduce((a, x) => ({ total: a.total + Number(x.total), tarjeta: a.tarjeta + Number(x.tarjeta) }), { total:0, tarjeta:0 });
+  const estilo = 'background:#ede9fe;border-top:2px solid #6d28d9;font-weight:800;color:#2e1065';
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>Vendedor</th><th class="num">Ventas totales</th><th class="num">Ventas con tarjeta</th><th class="num">% de ventas con tarjeta</th></tr></thead>
+    <tbody>${filas.map(x=>`<tr><td>${esc(x.vendedor)}</td><td class="num">${Number(x.total).toLocaleString('es-PE')}</td>
+      <td class="num">${Number(x.tarjeta).toLocaleString('es-PE')}</td><td class="num"><b>${fmtPct(pct(Number(x.tarjeta), Number(x.total)))}</b></td></tr>`).join('')}</tbody>
+    <tfoot><tr><td style="${estilo}">TOTAL</td><td class="num" style="${estilo}">${tot.total.toLocaleString('es-PE')}</td>
+      <td class="num" style="${estilo}">${tot.tarjeta.toLocaleString('es-PE')}</td><td class="num" style="${estilo}">${fmtPct(pct(tot.tarjeta, tot.total))}</td></tr></tfoot>
+  </table></div>
+  ${c.error ? `<p class="hint" style="color:var(--red)">No se pudo actualizar (${c.error}); se muestra lo último calculado.</p>` : ''}`;
+}
+
+RENDERERS.reportesInternos = function(){
+  const el = document.getElementById('page-reportesInternos');
+  if(!el) return;
+  const lunes = riSemana, domingo = fechaMasDias(lunes, 6);
+  const hoyLunes = riLunes(fechaEnLima());
+  if(leyendoDeLaBase() && riReporte === 'tarjetaVendedor') riCargarTarjeta(lunes);
+  el.innerHTML = `
+    <div class="page-head"><div><h1>🧾 Reportes internos</h1>
+      <p>Cálculos específicos sobre las ventas de IDBI que están en la base. Se actualizan solos.</p></div></div>
+    <div class="card">
+      <div class="toolbar" style="flex-wrap:wrap;gap:10px 16px;align-items:flex-end">
+        <div class="field"><label>Reporte</label>
+          <select id="riReporte">${RI_REPORTES.map(r=>`<option value="${r.id}" ${riReporte===r.id?'selected':''}>${r.nombre}</option>`).join('')}</select></div>
+        <div class="field"><label>Semana (lunes a domingo)</label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button class="btn btn-ghost btn-sm" id="riSemAnt" title="Semana anterior">◀</button>
+            <input type="date" id="riFecha" value="${lunes}" title="Elige cualquier día: se toma su semana">
+            <button class="btn btn-ghost btn-sm" id="riSemSig" title="Semana siguiente" ${lunes >= hoyLunes ? 'disabled' : ''}>▶</button>
+          </div></div>
+        <div style="align-self:center;font-weight:600">${fmtFecha(lunes)} – ${fmtFecha(domingo)}${lunes === hoyLunes ? ' <span class="badge b-late">semana en curso</span>' : ''}</div>
+      </div>
+      <p class="hint" style="margin-top:0">
+        <b>Una fila = un pago</b>, como en el reporte «Cuadre de dinero» de IDBI: una orden pagada con dos medios cuenta dos veces.
+        <b>Con tarjeta</b> = medio «Tarjeta (Niubiz)». El vendedor es el de la orden en IDBI; «Caja Principal 01», «Sistema ID» (apps de delivery) y las ventas sin vendedor salen tal cual.
+        Cada venta cuenta en su <b>día operativo</b>: lo cobrado antes de las 05:00 pertenece al turno del día anterior. Solo órdenes cerradas.
+      </p>
+      ${riReporte === 'tarjetaVendedor' ? riTablaTarjeta(lunes) : ''}
+    </div>`;
+  document.getElementById('riReporte').onchange = e => { riReporte = e.target.value; RENDERERS.reportesInternos(); };
+  document.getElementById('riFecha').onchange = e => { if(e.target.value){ riSemana = riLunes(e.target.value); RENDERERS.reportesInternos(); } };
+  document.getElementById('riSemAnt').onclick = () => { riSemana = fechaMasDias(riSemana, -7); RENDERERS.reportesInternos(); };
+  document.getElementById('riSemSig').onclick = () => { riSemana = fechaMasDias(riSemana, 7); RENDERERS.reportesInternos(); };
 };
 
 /* ── FIN MÓDULO ANALÍTICA DE VENTAS ── */
@@ -12660,7 +12756,12 @@ RENDERERS.produccion = function(){
           ${editable?'':'disabled title="No editable: la clasificación Inventario de este insumo no incluye este campo" style="background:#f3f4f6;color:#9ca3af;cursor:not-allowed"'}>${extra}</td>`;
         // Peso esperado: junto al cierre de las salsas, en «Stock cierre» y «Ambos».
         const extraCie = (muestraEsperado && editaCie && esSalsaCierre(ins)) ? pesoEsperadoHTML(ins, prodFecha) : '';
-        return celda('stockInicial', vIni, editaIni) + celda('stockCierre', vCie, editaCie, extraCie);
+        /* ALAS CONSUMIDAS SEGUN IDPOS: desde 2026-12-02 la llena la
+           sincronización con IDBI (ALITA → cantidad vendida del turno; db/61).
+           Se puede escribir a mano, pero IDBI lo reemplaza al sincronizar. */
+        const extraIni = (leyendoDeLaBase() && vpdNormalizar(ins.nombre) === 'ALAS CONSUMIDAS SEGUN IDPOS')
+          ? `<div style="margin-top:4px;font-size:11px;line-height:1.25;font-weight:500;color:#0e7490;white-space:normal" title="La sincronización con IDBI escribe aquí ALITA → cantidad vendida del turno del día, cada 30 minutos mientras el turno está abierto y una última vez al cerrarlo. Lo escrito a mano se reemplaza.">Se llena solo desde IDBI</div>` : '';
+        return celda('stockInicial', vIni, editaIni, extraIni) + celda('stockCierre', vCie, editaCie, extraCie);
       })()}
     </tr>`;
   }).join('') : `<tr><td colspan="3" class="empty">No hay insumos en esta clasificación.</td></tr>`;
@@ -16022,6 +16123,7 @@ const ACCOUNT_ROLES = {
       'evolucionGastos',   // Analítica de gastos: exclusiva de multiboxes.peru
       'cotejos',           // Cotejo ventas vs inventario: exclusiva de multiboxes.peru
       'remarketing',       // Segmentación de clientes para campañas: exclusiva de multiboxes.peru
+      'reportesInternos',  // Reportes internos (cálculos específicos): exclusiva de multiboxes.peru
 
       // ── INVENTARIO ────────────────────────────────────────────────────────
       'produccion','insumos','inventarioConsolidado','alertaInsumos',
@@ -18768,7 +18870,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-01.1';
+const APP_VERSION = '2026-12-02.2';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
@@ -19668,7 +19770,9 @@ const NAV_GROUPS_INVENTARIO = [
     // 'propinas' volvió a su grupo PROPINAS (ver NAV_GROUP_PROPINAS).
     modules:['produccion','invDiarioLicores','stockDiarioBebidas','invDiarioSalon','invDiarioMenaje','invDiarioCocina'] },
   { id:'inv-cons',   ico:'📊', label:'Consolidados y Cotejos',
-    modules:['inventarioConsolidado','alertaInsumos','cotejoLicores','consolidadoStockBebidas','consolidadoSalon','consolidadoMenaje','consolidadoCocina'] },
+    // 'cotejos' (ventas vs inventario de bebidas) se movió aquí desde Analítica (2026-12-02).
+    // Solo cambia de lugar: sigue viéndolo únicamente quien lo tiene en ACCOUNT_ROLES.
+    modules:['inventarioConsolidado','alertaInsumos','cotejoLicores','cotejos','consolidadoStockBebidas','consolidadoSalon','consolidadoMenaje','consolidadoCocina'] },
   { id:'inv-caja',   ico:'💰', label:'Caja',
     modules:['efectivoCaja','consolidadoCaja'] }
 ];
@@ -19698,7 +19802,7 @@ const NAV_GROUPS_PLANILLA = [
   { id:'pl-reportes', ico:'📊', label:'Planilla y Reportes',
     modules:['calculo','consolidado','boleta'] },
   { id:'anal',        ico:'📈', label:'Analítica',
-    modules:['consolidadoVentas','gananciaGrupo','evolucionVentas','estadisticasDiaSemana','flujoCaja','evolucionGastos','cotejos','remarketing'] }
+    modules:['consolidadoVentas','gananciaGrupo','evolucionVentas','estadisticasDiaSemana','flujoCaja','evolucionGastos','remarketing','reportesInternos'] }
 ];
 
 // ── Labels e íconos de todos los módulos (inventario + planilla) ──
@@ -19727,7 +19831,7 @@ const NAV_MODULE_LABELS = {
   evolucionVentas:['📉','Evolución de Ventas'],
   estadisticasDiaSemana:['🗓️','Estadísticas por Día'],
   flujoCaja:['💵','Flujo de Caja'], evolucionGastos:['📉','Evolución de gastos'],
-  cotejos:['🔎','Cotejos'], remarketing:['📣','Remarketing']
+  cotejos:['🔎','Cotejos'], remarketing:['📣','Remarketing'], reportesInternos:['🧾','Reportes internos']
 };
 
 // Estado accordion durante la sesión. Planilla y Inventario usan IDs con prefijo distinto
