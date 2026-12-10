@@ -720,6 +720,7 @@
     <section class="page" id="page-cotejos"></section>
     <section class="page" id="page-remarketing"></section>
     <section class="page" id="page-reportesInternos"></section>
+    <section class="page" id="page-platos"></section>
     <section class="page" id="page-salonAdmin"></section>
     <section class="page" id="page-invDiarioSalon"></section>
     <section class="page" id="page-menajeAdmin"></section>
@@ -6052,6 +6053,332 @@ RENDERERS.reportesInternos = function(){
   document.getElementById('riFecha').onchange = e => { if(e.target.value){ riSemana = riLunes(e.target.value); RENDERERS.reportesInternos(); } };
   document.getElementById('riSemAnt').onclick = () => { riSemana = fechaMasDias(riSemana, -7); RENDERERS.reportesInternos(); };
   document.getElementById('riSemSig').onclick = () => { riSemana = fechaMasDias(riSemana, 7); RENDERERS.reportesInternos(); };
+};
+
+/* ════════════════════════════════════════════════════════════════════════
+   MÓDULO ANALÍTICA — PLATOS (la lista de RAW, mantenida desde la app)
+   ------------------------------------------------------------------------
+   Reemplaza a la hoja RAW como lugar donde se mantienen los platos: grupo,
+   nombre, precio, margen, activo y QUÉ ventas de IDBI cuenta cada uno
+   (nombre del producto en IDBI + regla de precio). Escribe con
+   core.guardar_plato / core.borrar_plato (db/64) y lee lo vendido con
+   core.productos_idbi (últimos PL_DIAS días) para:
+     · sugerir el nombre exacto de IDBI y decir cuánto contaría el plato,
+     · avisar si otro plato ya cuenta el mismo producto (contaría doble),
+     · listar los productos de IDBI que ningún plato cuenta.
+   Al guardar, el Consolidado y Ganancia por grupo se releen al entrar.
+   Solo en modo base. Un plato con meses congelados no se borra: se marca
+   no activo.
+   ════════════════════════════════════════════════════════════════════════ */
+const PL_DIAS = 60;
+const PL_VIGENCIA_MS = 5 * 60 * 1000;
+const PL_REGLAS = {
+  no_cero: { corto:'con precio',  largo:'Solo las ventas con precio (lo normal)' },
+  todos:   { corto:'todas',       largo:'Todas las ventas, con precio o a precio 0' },
+  cero:    { corto:'a precio 0',  largo:'Solo las ventas a precio 0 (bebidas de combo, cortesías)' },
+};
+let plEstado = { platos:null, meses:null, productos:null, t:0, cargando:false, error:null };
+let plFiltro = { texto:'', grupo:'', soloActivos:true, verCero:false };
+let plEdicion = null;      // null | { id, version, datos:{…} } ; id null = plato nuevo
+let plGuardando = false;
+
+const plEsc = t => String(t ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
+// Igual que core.wb_mayus: sin distinguir mayúsculas (también ñ y tildes en mayúscula).
+const plClave = t => String(t ?? '').trim().toLocaleUpperCase('es-PE');
+const plNum = (v, dec = 2) => (v === null || v === undefined || v === '') ? '' :
+  Number(v).toLocaleString('es-PE', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+const plMesISO = desplazamiento => {
+  const h = fechaEnLima(); let a = +h.slice(0, 4), m = +h.slice(5, 7) + desplazamiento;
+  while(m < 1){ m += 12; a--; } while(m > 12){ m -= 12; a++; }
+  return `${a}-${String(m).padStart(2, '0')}-01`;
+};
+const plMesNombre = iso => ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][+iso.slice(5, 7) - 1];
+
+async function plCargar(forzar){
+  if(plEstado.cargando) return;
+  if(!forzar && (plEstado.error || (plEstado.platos && Date.now() - plEstado.t < PL_VIGENCIA_MS))) return;
+  plEstado.cargando = true; plEstado.error = null;
+  try{
+    const sb = await sbCliente();
+    const hoy = fechaEnLima();
+    const [platos, meses, prod] = await Promise.all([
+      sbLeerTodo('platos', 'id,orden,grupo,activo,plato,precio,margen,producto_idbi,filtro_precio,version,actualizado_en,actualizado_por', ['orden']),
+      (async () => {
+        const { data, error } = await sb.schema('core').from('v_platos_mes').select('plato_id,mes,cantidad')
+          .gte('mes', plMesISO(-1)).range(0, 4999);
+        if(error) throw new Error('No se pudieron leer las ventas por mes: ' + error.message);
+        return data || [];
+      })(),
+      (async () => {
+        const { data, error } = await sb.schema('core').rpc('productos_idbi', { p_desde: fechaMasDias(hoy, -PL_DIAS), p_hasta: hoy });
+        if(error) throw new Error(/productos_idbi/.test(error.message) || error.code === 'PGRST202'
+          ? 'Falta instalar en la base el script db/64_platos_desde_la_app.sql.' : 'No se pudieron leer los productos de IDBI: ' + error.message);
+        return Array.isArray(data) ? data : [];
+      })(),
+    ]);
+    const m = {};
+    for(const r of meses) (m[r.plato_id] = m[r.plato_id] || {})[String(r.mes).slice(0, 10)] = r.cantidad === null ? null : Number(r.cantidad);
+    plEstado = { platos, meses:m, productos:prod, t:Date.now(), cargando:false, error:null };
+  }catch(e){
+    plEstado.cargando = false; plEstado.error = (e && e.message) || String(e); plEstado.t = Date.now();
+  }
+  if(currentPage === 'platos') RENDERERS.platos();
+}
+
+// Producto de IDBI → { …producto, platos:[plato…] } con el mapeo ACTUAL (se recalcula tras cada cambio).
+function plProductosPorClave(){
+  const idx = new Map();
+  for(const p of plEstado.productos || []) idx.set(plClave(p.producto), { ...p, platosQueCuentan:[] });
+  for(const pl of plEstado.platos || []){
+    const x = idx.get(plClave(pl.producto_idbi));
+    if(x) x.platosQueCuentan.push(pl);
+  }
+  return idx;
+}
+const plCuenta = (prod, filtro) => !prod ? 0 :
+  Number(filtro === 'todos' ? prod.cantidad : filtro === 'cero' ? prod.sin_precio : prod.con_precio) || 0;
+// Dos reglas se pisan si cuentan las mismas líneas: «todas» pisa a cualquiera.
+const plSePisan = (a, b) => a === 'todos' || b === 'todos' || a === b;
+
+function plFormHTML(){
+  const e = plEdicion, d = e.datos;
+  const grupos = [...new Set((plEstado.platos || []).map(p => p.grupo))].sort();
+  const idx = plProductosPorClave();
+  const nombreIdbi = d.mismoNombre ? d.plato : d.producto_idbi;
+  const prod = idx.get(plClave(nombreIdbi));
+  const otros = prod ? prod.platosQueCuentan.filter(p => p.id !== e.id && plSePisan(p.filtro_precio, d.filtro_precio)) : [];
+  let aviso = '';
+  if(String(nombreIdbi || '').trim()){
+    aviso = !prod
+      ? `<div class="hint" style="color:#92400e">⚠ Ningún producto de IDBI con ese nombre se vendió en los últimos ${PL_DIAS} días. Revisa que esté escrito igual que en IDBI (eliges de la lista al escribir).</div>`
+      : `<div class="hint">En los últimos ${PL_DIAS} días, con esta regla, este plato contaría <b>${plNum(plCuenta(prod, d.filtro_precio), 0)}</b>
+           (vendido: ${plNum(prod.con_precio, 0)} con precio · ${plNum(prod.sin_precio, 0)} a precio 0).</div>`;
+    if(otros.length) aviso += `<div class="hint" style="color:#92400e">⚠ ${otros.map(p => '«' + plEsc(p.plato) + '» (' + (PL_REGLAS[p.filtro_precio]?.corto || p.filtro_precio) + ')').join(', ')} también cuenta${otros.length > 1 ? 'n' : ''} ventas de este producto: esas unidades salen en los dos platos. Así funcionan hoy los HAPPY HOUR; en otro caso, revisa que sea lo que quieres.</div>`;
+  }
+  return `<div class="card" id="plForm" style="border:2px solid var(--primary)">
+    <h3 style="margin-top:0">${e.id ? '✏️ Editar plato' : '＋ Nuevo plato'}</h3>
+    <div class="form-grid">
+      <div class="field"><label>Grupo</label><input id="plGrupo" list="plGrupos" value="${plEsc(d.grupo)}" autocomplete="off">
+        <datalist id="plGrupos">${grupos.map(g => `<option value="${plEsc(g)}">`).join('')}</datalist></div>
+      <div class="field" style="grid-column:span 2"><label>Plato</label><input id="plNombre" value="${plEsc(d.plato)}" autocomplete="off"></div>
+      <div class="field"><label>Precio (S/)</label><input id="plPrecio" type="number" step="0.01" min="0" inputmode="decimal" value="${plEsc(d.precio)}"></div>
+      <div class="field"><label>Margen (%)</label><input id="plMargen" type="number" step="0.01" min="0" max="100" inputmode="decimal" value="${plEsc(d.margen)}" placeholder="vacío = sin margen"></div>
+      <div class="field"><label>Activo</label><select id="plActivo"><option value="1" ${d.activo ? 'selected' : ''}>Sí</option><option value="0" ${d.activo ? '' : 'selected'}>No</option></select></div>
+    </div>
+    <h4 style="margin:16px 0 6px">Qué ventas de IDBI cuenta</h4>
+    <div class="form-grid">
+      <div class="field" style="grid-column:span 2"><label>Nombre del producto en IDBI</label>
+        <label style="display:flex;gap:6px;align-items:center;font-weight:500;color:var(--c-text)"><input type="checkbox" id="plMismo" ${d.mismoNombre ? 'checked' : ''} style="width:16px;height:16px"> El mismo nombre del plato</label>
+        <input id="plIdbi" list="plProductos" value="${plEsc(nombreIdbi)}" ${d.mismoNombre ? 'disabled' : ''} autocomplete="off">
+        <datalist id="plProductos">${(plEstado.productos || []).map(p => `<option value="${plEsc(p.producto)}">`).join('')}</datalist></div>
+      <div class="field" style="grid-column:span 2"><label>Qué ventas cuenta</label>
+        <select id="plRegla">${Object.entries(PL_REGLAS).map(([k, r]) => `<option value="${k}" ${d.filtro_precio === k ? 'selected' : ''}>${r.largo}</option>`).join('')}</select></div>
+    </div>
+    <div id="plAviso">${aviso}</div>
+    <p class="hint">El <b>precio y el margen</b> valen para todos los meses del Consolidado y de Ganancia por grupo, también los pasados (igual que en la hoja RAW).
+      El <b>nombre en IDBI y la regla</b> cuentan desde noviembre 2026; los meses anteriores están congelados y no cambian.</p>
+    ${e.error ? `<div class="hint" style="color:var(--red);font-weight:600">✗ ${plEsc(e.error)}</div>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button class="btn btn-primary" id="plGuardar" ${plGuardando ? 'disabled' : ''}>${plGuardando ? '⏳ Guardando…' : '💾 Guardar'}</button>
+      <button class="btn btn-ghost" id="plCancelar" ${plGuardando ? 'disabled' : ''}>Cancelar</button>
+      ${e.id ? `<button class="btn btn-ghost" id="plBorrar" style="margin-left:auto;color:var(--red)" ${plGuardando ? 'disabled' : ''}
+          title="Solo un plato sin historia (creado desde la app). Para dejar de usar uno, márcalo como no activo.">🗑 Eliminar</button>` : ''}
+    </div>
+  </div>`;
+}
+
+// Lee el formulario a plEdicion.datos sin repintar (para no perder el foco al escribir).
+function plLeerForm(){
+  const v = id => document.getElementById(id);
+  if(!plEdicion || !v('plNombre')) return;
+  const d = plEdicion.datos;
+  d.grupo = v('plGrupo').value; d.plato = v('plNombre').value; d.precio = v('plPrecio').value; d.margen = v('plMargen').value;
+  d.activo = v('plActivo').value === '1'; d.mismoNombre = v('plMismo').checked; d.filtro_precio = v('plRegla').value;
+  if(!d.mismoNombre) d.producto_idbi = v('plIdbi').value;
+}
+function plRefrescarAviso(){
+  plLeerForm();
+  const tmp = document.createElement('div'); tmp.innerHTML = plFormHTML();
+  const nuevo = tmp.querySelector('#plAviso'), el = document.getElementById('plAviso');
+  if(nuevo && el) el.innerHTML = nuevo.innerHTML;
+  const idbi = document.getElementById('plIdbi');
+  if(idbi && plEdicion.datos.mismoNombre){ idbi.value = plEdicion.datos.plato; }
+}
+
+function plAbrir(plato, prefijo){
+  plEdicion = plato
+    ? { id:plato.id, version:plato.version, error:null, datos:{
+        grupo:plato.grupo, plato:plato.plato, precio:plato.precio ?? '', activo:plato.activo !== false,
+        margen: plato.margen === null || plato.margen === undefined ? '' : +(Number(plato.margen) * 100).toFixed(2),
+        producto_idbi:plato.producto_idbi, mismoNombre: plClave(plato.producto_idbi) === plClave(plato.plato) && plato.producto_idbi.trim() === plato.plato.trim(),
+        filtro_precio:plato.filtro_precio || 'no_cero' } }
+    : { id:null, version:null, error:null, datos:{ grupo:'', plato:'', precio:'', margen:'', activo:true,
+        producto_idbi:'', mismoNombre:true, filtro_precio:'no_cero', ...(prefijo || {}) } };
+  RENDERERS.platos();
+  const f = document.getElementById('plForm'); if(f) f.scrollIntoView({ behavior:'smooth', block:'start' });
+}
+window.plEditar = id => plAbrir((plEstado.platos || []).find(p => p.id === id));
+window.plCrearDesde = producto => {
+  const p = (plEstado.productos || []).find(x => x.producto === producto);
+  plAbrir(null, { plato:producto, producto_idbi:producto, mismoNombre:true,
+                  filtro_precio: p && Number(p.con_precio) === 0 ? 'todos' : 'no_cero' });
+};
+
+// Al cambiar platos, el Consolidado / Ganancia se releen al volver a entrar.
+function plInvalidarAnalitica(){ if(typeof analBase === 'object' && analBase){ analBase.ultima = 0; analBase.fallido = false; } }
+
+async function plGuardar(){
+  plLeerForm();
+  const e = plEdicion, d = e.datos;
+  const margen = String(d.margen).trim() === '' ? null : Number(String(d.margen).replace(',', '.'));
+  if(margen !== null && (isNaN(margen) || margen < 0 || margen > 100)){ e.error = 'El margen tiene que estar entre 0 y 100.'; return RENDERERS.platos(); }
+  const datos = { grupo:d.grupo, plato:d.plato, precio:String(d.precio).replace(',', '.'), activo:d.activo,
+                  margen: margen === null ? '' : +(margen / 100).toFixed(4),
+                  producto_idbi: d.mismoNombre ? d.plato : d.producto_idbi, filtro_precio:d.filtro_precio };
+  plGuardando = true; e.error = null; RENDERERS.platos();
+  try{
+    const sb = await sbCliente();
+    const { data, error } = await sb.schema('core').rpc('guardar_plato', { p_id:e.id, p_datos:datos, p_version:e.version });
+    if(error) throw new Error(error.message);
+    if(data.estado === 'creado' || data.estado === 'actualizado' || data.estado === 'igual'){
+      const p = data.plato, lista = plEstado.platos;
+      const i = lista.findIndex(x => x.id === p.id);
+      if(i >= 0) lista[i] = p; else lista.push(p);
+      plEdicion = null;
+      if(data.estado !== 'igual'){ plInvalidarAnalitica(); plEstado.t = 0; }   // relee las cantidades del mes
+      toast(data.estado === 'creado' ? `✅ Plato «${p.plato}» creado` : data.estado === 'igual' ? 'Sin cambios' : `✅ «${p.plato}» guardado`, 'success');
+    }else if(data.estado === 'conflicto'){
+      const i = plEstado.platos.findIndex(x => x.id === data.plato.id); if(i >= 0) plEstado.platos[i] = data.plato;
+      plEdicion.error = data.mensaje; plEdicion.version = data.plato.version;
+    }else{
+      plEdicion.error = data.mensaje || ('No se guardó (' + data.estado + ').');
+      if(data.estado === 'ausente') plEstado.t = 0;
+    }
+  }catch(err){
+    plEdicion.error = /guardar_plato/.test(err.message) ? 'Falta instalar en la base el script db/64_platos_desde_la_app.sql.' : err.message;
+  }
+  plGuardando = false;
+  RENDERERS.platos();
+}
+
+async function plBorrar(){
+  const e = plEdicion;
+  if(!confirm(`¿Eliminar el plato «${e.datos.plato}»?\n\nSolo se puede si no tiene historia en RAW (meses hasta octubre 2026). Si la tiene, márcalo como no activo.`)) return;
+  plGuardando = true; RENDERERS.platos();
+  try{
+    const sb = await sbCliente();
+    const { data, error } = await sb.schema('core').rpc('borrar_plato', { p_id:e.id, p_version:e.version });
+    if(error) throw new Error(error.message);
+    if(data.estado === 'borrado' || data.estado === 'ausente'){
+      plEstado.platos = plEstado.platos.filter(x => x.id !== e.id);
+      plEdicion = null; plInvalidarAnalitica();
+      toast(`🗑 Plato «${e.datos.plato}» eliminado`, 'success');
+    }else plEdicion.error = data.mensaje || ('No se eliminó (' + data.estado + ').');
+  }catch(err){ plEdicion.error = err.message; }
+  plGuardando = false;
+  RENDERERS.platos();
+}
+
+function plTablaPlatos(){
+  const idx = plProductosPorClave();
+  const mAnt = plMesISO(-1), mAct = plMesISO(0);
+  const t = plClave(plFiltro.texto);
+  const filas = (plEstado.platos || []).filter(p =>
+      (!plFiltro.grupo || p.grupo === plFiltro.grupo) && (!plFiltro.soloActivos || p.activo !== false) &&
+      (!t || plClave(p.plato).includes(t) || plClave(p.producto_idbi).includes(t)))
+    .sort((a, b) => a.grupo.localeCompare(b.grupo) || a.plato.localeCompare(b.plato));
+  if(!filas.length) return `<div class="empty">Ningún plato con estos filtros.</div>`;
+  return `<div class="table-wrap"><table style="min-width:0">
+    <thead><tr><th>Plato</th><th>Grupo</th><th class="num">Precio</th><th class="num">Margen</th>
+      <th title="Nombre del producto en IDBI y qué ventas cuenta. «igual» = mismo nombre, solo ventas con precio">Cuenta en IDBI</th><th class="num">${plMesNombre(mAnt)}</th><th class="num">${plMesNombre(mAct)}</th></tr></thead>
+    <tbody>${filas.map(p => {
+      const prod = idx.get(plClave(p.producto_idbi));
+      const mes = (plEstado.meses || {})[p.id] || {};
+      const distinto = p.producto_idbi.trim() !== p.plato.trim();
+      return `<tr style="${p.activo === false ? 'opacity:.55' : ''}">
+        <td style="white-space:normal;min-width:200px"><button class="btn btn-ghost btn-sm" style="margin-right:6px" onclick="plEditar('${p.id}')" ${plEdicion ? 'disabled' : ''} title="Editar">✏️</button>${plEsc(p.plato)}${p.activo === false ? ' <span class="badge b-miss">no activo</span>' : ''}</td>
+        <td>${plEsc(p.grupo)}</td>
+        <td class="num">${plNum(p.precio)}</td>
+        <td class="num">${p.margen === null || p.margen === undefined ? '—' : plNum(Number(p.margen) * 100, 1) + ' %'}</td>
+        <td style="font-size:12px;white-space:normal;max-width:260px">${distinto ? plEsc(p.producto_idbi) + ' ' : ''}${p.filtro_precio !== 'no_cero'
+            ? `<span class="badge b-vac" title="${plEsc(PL_REGLAS[p.filtro_precio]?.largo || '')}">${PL_REGLAS[p.filtro_precio]?.corto || p.filtro_precio}</span>` : ''}${!distinto && p.filtro_precio === 'no_cero' ? '<span style="color:var(--c-muted)">igual</span>' : ''}
+          ${!prod && p.activo !== false ? ` <span class="badge b-late" title="Ningún producto de IDBI con este nombre se vendió en los últimos ${PL_DIAS} días">sin ventas</span>` : ''}</td>
+        <td class="num">${mes[mAnt] === undefined || mes[mAnt] === null ? '' : plNum(mes[mAnt], 0)}</td>
+        <td class="num">${mes[mAct] === undefined || mes[mAct] === null ? '' : plNum(mes[mAct], 0)}</td></tr>`;
+    }).join('')}</tbody></table></div>
+    <p class="hint">${filas.length} plato(s). «Cuenta en IDBI»: <i>igual</i> = el producto de IDBI con el mismo nombre, solo las ventas con precio (lo normal); si no, el nombre en IDBI y la regla.
+      Las columnas de ${plMesNombre(mAnt)} y ${plMesNombre(mAct)} son lo que cuenta cada plato (como en el Consolidado).</p>`;
+}
+
+function plTablaSinPlato(){
+  const idx = plProductosPorClave();
+  const todos = [...idx.values()].filter(p => !p.platosQueCuentan.length);
+  const lista = todos.filter(p => plFiltro.verCero || Number(p.con_precio) > 0)
+    .sort((a, b) => Number(b.con_precio) - Number(a.con_precio) || Number(b.cantidad) - Number(a.cantidad));
+  const ocultos = todos.length - lista.length;
+  return `<div class="card" id="plSinPlato">
+    <h3 style="margin-top:0">Productos de IDBI que ningún plato cuenta <span style="font-weight:500;color:var(--c-muted);font-size:13px">(últimos ${PL_DIAS} días)</span></h3>
+    <p class="hint" style="margin-top:0">Lo vendido en IDBI que no suma en el Consolidado. Si es un plato nuevo, créalo desde aquí; si es un plato que ya existe con otro nombre, edita ese plato y pon este nombre en «Nombre del producto en IDBI».</p>
+    <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-bottom:10px"><input type="checkbox" id="plVerCero" ${plFiltro.verCero ? 'checked' : ''} style="width:16px;height:16px">
+      Mostrar también los vendidos solo a precio 0 (adicionales, cremas, sin cremas…)${ocultos && !plFiltro.verCero ? ` · ${ocultos} oculto(s)` : ''}</label>
+    ${!lista.length ? `<div class="empty">✓ Todo lo vendido con precio en IDBI lo cuenta algún plato.</div>` : `<div class="table-wrap"><table>
+      <thead><tr><th>Producto en IDBI</th><th>Tipo</th><th class="num">Con precio</th><th class="num">A precio 0</th><th>Última venta</th><th></th></tr></thead>
+      <tbody>${lista.map(p => `<tr><td><b>${plEsc(p.producto)}</b></td><td>${plEsc(p.tipo || '')}</td>
+        <td class="num">${plNum(p.con_precio, 0)}</td><td class="num">${plNum(p.sin_precio, 0)}</td><td>${p.ultimo ? fmtFecha(String(p.ultimo).slice(0, 10)) : ''}</td>
+        <td><button class="btn btn-ghost btn-sm" onclick="plCrearDesde(${plEsc(JSON.stringify(p.producto))})" ${plEdicion ? 'disabled' : ''}>＋ Crear plato</button></td></tr>`).join('')}</tbody>
+    </table></div>`}
+  </div>`;
+}
+
+RENDERERS.platos = function(){
+  const el = document.getElementById('page-platos');
+  if(!el) return;
+  if(!leyendoDeLaBase()){
+    el.innerHTML = `<div class="page-head"><div><h1>🍽️ Platos</h1></div></div>
+      <div class="card"><div class="empty">Esta pantalla trabaja con la base: no está disponible en modo hoja.</div></div>`;
+    return;
+  }
+  plCargar(false);
+  const cab = `<div class="page-head"><div><h1>🍽️ Platos</h1>
+      <p>La lista de platos que antes estaba en la hoja RAW: precio, margen, grupo y qué ventas de IDBI cuenta cada uno. Lo que cambies aquí se ve en el Consolidado de Ventas y en Ganancia por grupo.</p></div></div>`;
+  if(!plEstado.platos){
+    el.innerHTML = cab + `<div class="card">${plEstado.error
+      ? `<div class="empty" style="color:var(--red)">No se pudo leer: ${plEsc(plEstado.error)} <button class="btn btn-ghost btn-sm" id="plReintentar">🔄 Reintentar</button></div>`
+      : '<div class="empty">⏳ Leyendo los platos…</div>'}</div>`;
+    const b = document.getElementById('plReintentar'); if(b) b.onclick = () => { plEstado.error = null; plCargar(true); RENDERERS.platos(); };
+    return;
+  }
+  const grupos = [...new Set(plEstado.platos.map(p => p.grupo))].sort();
+  // Conservar el foco y el cursor del buscador al repintar.
+  const foco = document.activeElement && document.activeElement.id === 'plBuscar' ? document.activeElement.selectionStart : null;
+  el.innerHTML = cab + (plEdicion ? plFormHTML() : '') + `
+    <div class="card">
+      <div class="toolbar" style="align-items:flex-end">
+        <div class="field" style="min-width:220px;flex:1"><label>Buscar</label><input id="plBuscar" value="${plEsc(plFiltro.texto)}" placeholder="Nombre del plato o de IDBI" autocomplete="off"></div>
+        <div class="field"><label>Grupo</label><select id="plGrupoF"><option value="">Todos</option>${grupos.map(g => `<option ${plFiltro.grupo === g ? 'selected' : ''}>${plEsc(g)}</option>`).join('')}</select></div>
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px;padding-bottom:9px"><input type="checkbox" id="plActivosF" ${plFiltro.soloActivos ? 'checked' : ''} style="width:16px;height:16px"> Solo activos</label>
+        <button class="btn btn-primary" id="plNuevo" ${plEdicion ? 'disabled' : ''}>＋ Nuevo plato</button>
+      </div>
+      ${plEstado.error ? `<p class="hint" style="color:var(--red)">No se pudo actualizar (${plEsc(plEstado.error)}); se muestra lo último leído. <button class="btn btn-ghost btn-sm" id="plReintentar">🔄 Reintentar</button></p>` : ''}
+      ${plTablaPlatos()}
+    </div>
+    ${plTablaSinPlato()}`;
+  const $ = id => document.getElementById(id);
+  $('plBuscar').oninput = e => { plFiltro.texto = e.target.value; RENDERERS.platos(); };
+  if(foco !== null){ const b = $('plBuscar'); b.focus(); b.setSelectionRange(foco, foco); }
+  $('plGrupoF').onchange = e => { plFiltro.grupo = e.target.value; RENDERERS.platos(); };
+  $('plActivosF').onchange = e => { plFiltro.soloActivos = e.target.checked; RENDERERS.platos(); };
+  $('plVerCero').onchange = e => { plFiltro.verCero = e.target.checked; RENDERERS.platos(); };
+  $('plNuevo').onclick = () => plAbrir(null);
+  if($('plReintentar')) $('plReintentar').onclick = () => { plEstado.error = null; plCargar(true); };
+  if(plEdicion){
+    ['plGrupo','plNombre','plPrecio','plMargen','plIdbi'].forEach(id => { $(id).oninput = plRefrescarAviso; });
+    ['plActivo','plRegla'].forEach(id => { $(id).onchange = plRefrescarAviso; });
+    $('plMismo').onchange = () => { plLeerForm(); if(!plEdicion.datos.mismoNombre && !plEdicion.datos.producto_idbi) plEdicion.datos.producto_idbi = plEdicion.datos.plato; RENDERERS.platos(); };
+    $('plGuardar').onclick = plGuardar;
+    $('plCancelar').onclick = () => { plEdicion = null; RENDERERS.platos(); };
+    if($('plBorrar')) $('plBorrar').onclick = plBorrar;
+  }
 };
 
 /* ── FIN MÓDULO ANALÍTICA DE VENTAS ── */
@@ -16127,6 +16454,7 @@ const ACCOUNT_ROLES = {
       'cotejos',           // Cotejo ventas vs inventario: exclusiva de multiboxes.peru
       'remarketing',       // Segmentación de clientes para campañas: exclusiva de multiboxes.peru
       'reportesInternos',  // Reportes internos (cálculos específicos): exclusiva de multiboxes.peru
+      'platos',            // Platos (la lista de RAW, desde la app): exclusiva de multiboxes.peru
 
       // ── INVENTARIO ────────────────────────────────────────────────────────
       'produccion','insumos','inventarioConsolidado','alertaInsumos',
@@ -18873,7 +19201,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-02.3';
+const APP_VERSION = '2026-12-10.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
@@ -19805,7 +20133,7 @@ const NAV_GROUPS_PLANILLA = [
   { id:'pl-reportes', ico:'📊', label:'Planilla y Reportes',
     modules:['calculo','consolidado','boleta'] },
   { id:'anal',        ico:'📈', label:'Analítica',
-    modules:['consolidadoVentas','gananciaGrupo','evolucionVentas','estadisticasDiaSemana','flujoCaja','evolucionGastos','remarketing','reportesInternos'] }
+    modules:['consolidadoVentas','gananciaGrupo','evolucionVentas','estadisticasDiaSemana','flujoCaja','evolucionGastos','remarketing','reportesInternos','platos'] }
 ];
 
 // ── Labels e íconos de todos los módulos (inventario + planilla) ──
@@ -19834,7 +20162,7 @@ const NAV_MODULE_LABELS = {
   evolucionVentas:['📉','Evolución de Ventas'],
   estadisticasDiaSemana:['🗓️','Estadísticas por Día'],
   flujoCaja:['💵','Flujo de Caja'], evolucionGastos:['📉','Evolución de gastos'],
-  cotejos:['🔎','Cotejos'], remarketing:['📣','Remarketing'], reportesInternos:['🧾','Reportes internos']
+  cotejos:['🔎','Cotejos'], remarketing:['📣','Remarketing'], reportesInternos:['🧾','Reportes internos'], platos:['🍽️','Platos']
 };
 
 // Estado accordion durante la sesión. Planilla y Inventario usan IDs con prefijo distinto
