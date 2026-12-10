@@ -6111,7 +6111,7 @@ async function plCargar(forzar){
       })(),
       (async () => {
         const { data, error } = await sb.schema('core').rpc('productos_idbi', { p_desde: fechaMasDias(hoy, -PL_DIAS), p_hasta: hoy });
-        if(error) throw new Error(/productos_idbi/.test(error.message) || error.code === 'PGRST202'
+        if(error) throw new Error(error.code === 'PGRST202' || /Could not find the function/.test(error.message)
           ? 'Falta instalar en la base el script db/64_platos_desde_la_app.sql.' : 'No se pudieron leer los productos de IDBI: ' + error.message);
         return Array.isArray(data) ? data : [];
       })(),
@@ -6239,7 +6239,7 @@ async function plGuardar(){
   try{
     const sb = await sbCliente();
     const { data, error } = await sb.schema('core').rpc('guardar_plato', { p_id:e.id, p_datos:datos, p_version:e.version });
-    if(error) throw new Error(error.message);
+    if(error) throw Object.assign(new Error(error.message), { code: error.code });
     if(data.estado === 'creado' || data.estado === 'actualizado' || data.estado === 'igual'){
       const p = data.plato, lista = plEstado.platos;
       const i = lista.findIndex(x => x.id === p.id);
@@ -6255,7 +6255,7 @@ async function plGuardar(){
       if(data.estado === 'ausente') plEstado.t = 0;
     }
   }catch(err){
-    plEdicion.error = /guardar_plato/.test(err.message) ? 'Falta instalar en la base el script db/64_platos_desde_la_app.sql.' : err.message;
+    plEdicion.error = (err.code === 'PGRST202' || /Could not find the function/.test(err.message)) ? 'Falta instalar en la base el script db/64_platos_desde_la_app.sql.' : err.message;
   }
   plGuardando = false;
   RENDERERS.platos();
@@ -10829,6 +10829,246 @@ async function vcProcesarArchivo(file, cfgKey, opciones={}){
   return resumen;
 }
 
+/* ── Respaldo mensual de las ventas de IDBI (db/66) ─────────────────────────
+   Las ventas no van en el respaldo diario (pesan demasiado). Aquí se
+   descargan UN ARCHIVO POR MES: wingsbox-ventas-AAAA-MM.json.gz, con la fila
+   completa de IDBI de cada orden y de cada línea, que es lo que recibe
+   core.cargar_ventas. Todas las líneas de una orden van en el mes de la
+   orden (el de su apertura).
+   · Se lee por páginas y al final se comprueba que el total no cambió; si
+     cambió (el Apps Script escribió mientras), se relee una vez y, si sigue
+     sin cuadrar, NO se descarga nada.
+   · Qué meses ya se respaldaron se anota en ESTE navegador (localStorage),
+     con las cantidades: si después cambian en la base, el mes sale como
+     «cambió desde el respaldo».
+   · Restaurar carga SOLO las órdenes que faltan en la base (por número),
+     con core.cargar_ventas: lo que ya está no se toca. */
+const RV_PAGINA = 1000;
+let rvEstado = { meses:null, cargando:false, error:null, ocupado:false, msg:null };
+
+function rvRegistro(){ try{ return JSON.parse(localStorage.getItem('wb_respaldo_ventas') || '{}') || {}; }catch(e){ return {}; } }
+function rvAnotar(mes, cuentas){
+  const r = rvRegistro(); r[mes] = { t: Date.now(), ordenes: cuentas.ordenes, lineas: cuentas.lineas };
+  try{ localStorage.setItem('wb_respaldo_ventas', JSON.stringify(r)); }catch(e){}
+}
+const rvMesActual = () => fechaEnLima().slice(0, 7) + '-01';
+function rvNombreMes(mes){
+  if(mes.startsWith('1900')) return 'sin fecha';
+  const n = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][+mes.slice(5, 7) - 1];
+  return n + ' ' + mes.slice(0, 4);
+}
+// Estado de un mes: 'ok' | 'cambio' | 'falta' | 'curso'
+function rvEstadoMes(m){
+  const reg = rvRegistro()[m.mes];
+  if(reg && reg.ordenes === m.ordenes && reg.lineas === m.lineas) return { e:'ok', reg };
+  if(reg) return { e:'cambio', reg };
+  return { e: m.mes >= rvMesActual() ? 'curso' : 'falta', reg:null };
+}
+const rvFaltantes = () => (rvEstado.meses || []).filter(m => m.mes < rvMesActual() && rvEstadoMes(m).e !== 'ok');
+
+async function rvLeerMeses(){
+  if(rvEstado.cargando) return;
+  rvEstado.cargando = true; rvEstado.error = null; rvPintar();
+  try{
+    const sb = await sbCliente();
+    const { data, error } = await sb.schema('core').rpc('respaldo_ventas_meses', {});
+    if(error) throw new Error(error.code === 'PGRST202' || /Could not find the function/.test(error.message)
+      ? 'Falta instalar en la base el script db/66_respaldo_ventas.sql.' : error.message);
+    rvEstado.meses = (data || []).map(x => ({ mes: String(x.mes).slice(0, 10), ordenes: +x.ordenes, lineas: +x.lineas }));
+  }catch(e){ rvEstado.error = (e && e.message) || String(e); }
+  rvEstado.cargando = false; rvPintar();
+}
+
+// Todas las filas de un mes y tipo, por páginas; el total tiene que cuadrar.
+async function rvLeerTodo(sb, mes, tipo, alAvanzar){
+  async function una(){
+    const filas = []; let total = null;
+    for(let desde = 0; ; ){
+      const { data, error } = await sb.schema('core').rpc('respaldo_ventas', { p_mes: mes, p_tipo: tipo, p_desde: desde, p_cuantos: RV_PAGINA });
+      if(error) throw new Error(error.message);
+      if(total === null) total = data.total;
+      else if(data.total !== total) return { filas, total, cambio: true };
+      filas.push(...data.filas); desde += data.filas.length;
+      alAvanzar(filas.length, total);
+      if(!data.filas.length || filas.length >= total) break;
+    }
+    return { filas, total, cambio: filas.length !== total };
+  }
+  let r = await una();
+  if(r.cambio) r = await una();
+  if(r.cambio) throw new Error(`las ${tipo === 'ordenes' ? 'órdenes' : 'líneas'} de ${rvNombreMes(mes)} cambiaron mientras se leían (${r.filas.length} leídas, la base dice ${r.total}). Vuelve a intentarlo en unos minutos.`);
+  return r.filas;
+}
+
+async function rvGzip(texto){
+  if(typeof CompressionStream === 'undefined') return { blob: new Blob([texto], { type:'application/json' }), ext:'.json' };
+  const s = new Blob([texto]).stream().pipeThrough(new CompressionStream('gzip'));
+  return { blob: await new Response(s).blob(), ext:'.json.gz' };
+}
+async function rvDescargarMes(mes){
+  const sb = await sbCliente();
+  const nombre = rvNombreMes(mes);
+  const av = (que) => (n, de) => { rvEstado.msg = { tipo:'info', html:`⏳ ${nombre}: leyendo ${que} ${n.toLocaleString('es-PE')} de ${de.toLocaleString('es-PE')}…` }; rvPintar(); };
+  const ordenes = await rvLeerTodo(sb, mes, 'ordenes', av('órdenes'));
+  const lineas  = await rvLeerTodo(sb, mes, 'lineas',  av('líneas'));
+  const archivo = { formato:'wingsbox-ventas', version:1, mes, generado:new Date().toISOString(),
+                    cuentas:{ ordenes:ordenes.length, lineas:lineas.length }, ordenes, lineas };
+  const { blob, ext } = await rvGzip(JSON.stringify(archivo));
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'wingsbox-ventas-' + mes.slice(0, 7) + ext;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  rvAnotar(mes, archivo.cuentas);
+  return archivo.cuentas;
+}
+async function rvDescargar(meses){
+  if(rvEstado.ocupado || !meses.length) return;
+  rvEstado.ocupado = true;
+  const hechos = [];
+  try{
+    for(const mes of meses){
+      const c = await rvDescargarMes(mes);
+      hechos.push(`${rvNombreMes(mes)}: ${c.ordenes.toLocaleString('es-PE')} órdenes, ${c.lineas.toLocaleString('es-PE')} líneas`);
+    }
+    rvEstado.msg = { tipo:'ok', html:`<b>Descargado.</b><br>${hechos.join('<br>')}<br>Guarda ${hechos.length > 1 ? 'los archivos' : 'el archivo'} junto a tus respaldos diarios (por ejemplo, en una carpeta de Google Drive).` };
+    toast('Respaldo de ventas descargado (' + hechos.length + ' mes' + (hechos.length > 1 ? 'es' : '') + ').', 'success');
+  }catch(e){
+    console.error('[Respaldo ventas]', e);
+    rvEstado.msg = { tipo:'error', html:`<b>No se pudo terminar el respaldo:</b> ${String(e.message || e)}` +
+      (hechos.length ? `<br>Sí se descargó: ${hechos.join('; ')}.` : '<br>No se descargó nada.') };
+    toast('No se pudo hacer el respaldo de ventas.', 'error');
+  }
+  rvEstado.ocupado = false;
+  rvLeerMeses();
+}
+
+// Lee el archivo (.json.gz o .json) y lo valida.
+async function rvLeerArchivo(file){
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let texto;
+  if(buf[0] === 0x1f && buf[1] === 0x8b){
+    if(typeof DecompressionStream === 'undefined') throw new Error('Este navegador no puede abrir archivos .gz; usa Chrome actualizado.');
+    texto = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }else texto = new TextDecoder().decode(buf);
+  let r; try{ r = JSON.parse(texto); }catch(e){ throw new Error('El archivo no es un respaldo de ventas válido (no se pudo leer).'); }
+  if(!r || r.formato !== 'wingsbox-ventas' || r.version !== 1 || !Array.isArray(r.ordenes) || !Array.isArray(r.lineas))
+    throw new Error('El archivo no es un respaldo de ventas de Wingsbox (wingsbox-ventas-AAAA-MM).');
+  if(!r.cuentas || r.cuentas.ordenes !== r.ordenes.length || r.cuentas.lineas !== r.lineas.length)
+    throw new Error('El archivo está incompleto: sus cantidades no cuadran con su contenido.');
+  return r;
+}
+// Lotes de órdenes completas (todas las líneas de una orden en el mismo envío).
+function rvLotes(filas){
+  const grupos = new Map();
+  for(const o of filas){ const k = String(o['NUMERO ORDEN'] ?? '').trim(); if(!k) continue; if(!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(o); }
+  const lotes = []; let lote = [], tam = 0;
+  for(const g of grupos.values()){
+    const t = JSON.stringify(g).length;
+    if(lote.length && tam + t > 450000){ lotes.push(lote); lote = []; tam = 0; }
+    lote.push(...g); tam += t;
+  }
+  if(lote.length) lotes.push(lote);
+  return lotes;
+}
+async function rvRestaurar(file){
+  if(rvEstado.ocupado) return;
+  if(!file){ rvEstado.msg = { tipo:'error', html:'Elige primero el archivo del respaldo (wingsbox-ventas-AAAA-MM.json.gz).' }; return rvPintar(); }
+  rvEstado.ocupado = true; rvEstado.msg = { tipo:'info', html:'⏳ Leyendo el archivo…' }; rvPintar();
+  try{
+    const r = await rvLeerArchivo(file);
+    const sb = await sbCliente();
+    const numeros = [...new Set([...r.ordenes, ...r.lineas].map(o => String(o['NUMERO ORDEN'] ?? '').trim()).filter(Boolean))];
+    const conOrden = new Set(), conLineas = new Set();
+    for(let i = 0; i < numeros.length; i += 500){
+      const { data, error } = await sb.schema('core').rpc('ventas_presentes', { p_numeros: numeros.slice(i, i + 500) });
+      if(error) throw new Error(error.code === 'PGRST202' || /Could not find the function/.test(error.message) ? 'Falta instalar en la base el script db/66_respaldo_ventas.sql.' : error.message);
+      (data.ordenes || []).forEach(n => conOrden.add(n)); (data.lineas || []).forEach(n => conLineas.add(n));
+    }
+    const ordenes = r.ordenes.filter(o => !conOrden.has(String(o['NUMERO ORDEN']).trim()));
+    const lineas  = r.lineas.filter(o => !conLineas.has(String(o['NUMERO ORDEN']).trim()));
+    const nOrd = new Set(ordenes.map(o => String(o['NUMERO ORDEN']).trim())).size;
+    const nLinOrd = new Set(lineas.map(o => String(o['NUMERO ORDEN']).trim())).size;
+    if(!ordenes.length && !lineas.length){
+      rvEstado.msg = { tipo:'info', html:`<b>Nada que restaurar:</b> las ${r.cuentas.ordenes.toLocaleString('es-PE')} órdenes y ${r.cuentas.lineas.toLocaleString('es-PE')} líneas de ${rvNombreMes(r.mes)} ya están en la base. No se cambió nada.` };
+    }else if(!confirm(`Respaldo de ${rvNombreMes(r.mes)}.\n\nFaltan en la base: ${nOrd} orden(es) y las líneas de ${nLinOrd} orden(es) (${lineas.length} líneas).\n\nSe cargarán SOLO esas; lo que ya está en la base no se toca. ¿Continuar?`)){
+      rvEstado.msg = { tipo:'info', html:'Restauración cancelada. No se cambió nada.' };
+    }else{
+      const suma = { ordenes:0, lineas:0 };
+      const lotes = [...rvLotes(ordenes).map(l => ['ventas', l]), ...rvLotes(lineas).map(l => ['detalle', l])];
+      for(const [i, [rep, l]] of lotes.entries()){
+        rvEstado.msg = { tipo:'info', html:`⏳ Restaurando ${rvNombreMes(r.mes)}: envío ${i + 1} de ${lotes.length}…` }; rvPintar();
+        const { data, error } = await sb.schema('core').rpc('cargar_ventas', { p_reporte: rep, p_filas: l, p_detectar_anuladas: false });
+        if(error) throw new Error('La base rechazó la carga: ' + error.message + (i ? ' (lo enviado antes sí se guardó; volver a restaurar el mismo archivo completa lo que falte sin duplicar)' : ''));
+        suma[rep === 'ventas' ? 'ordenes' : 'lineas'] += data.filas_escritas || 0;
+      }
+      rvEstado.msg = { tipo:'ok', html:`<b>Restaurado ${rvNombreMes(r.mes)}.</b><br>Órdenes cargadas: <b>${suma.ordenes.toLocaleString('es-PE')}</b> · líneas cargadas: <b>${suma.lineas.toLocaleString('es-PE')}</b>.<br>Ya estaban y no se tocaron: ${(r.cuentas.ordenes - ordenes.length).toLocaleString('es-PE')} órdenes y ${(r.cuentas.lineas - lineas.length).toLocaleString('es-PE')} líneas.` };
+      toast('Ventas de ' + rvNombreMes(r.mes) + ' restauradas.', 'success');
+      if(typeof analBase === 'object' && analBase){ analBase.ultima = 0; analBase.fallido = false; }
+    }
+  }catch(e){
+    console.error('[Restaurar ventas]', e);
+    rvEstado.msg = { tipo:'error', html:'<b>No se pudo restaurar:</b> ' + String(e.message || e) };
+  }
+  rvEstado.ocupado = false;
+  rvLeerMeses();
+}
+
+function rvCardHTML(){
+  return `<div class="card" id="rvCard">
+    <h2>Respaldo de ventas de IDBI (uno por mes)</h2>
+    <p class="hint" style="margin-top:0">Las ventas no van en el respaldo diario porque pesan mucho. Aquí se descarga <b>un archivo por mes</b>
+      con todas las órdenes y sus líneas, tal como vinieron de IDBI. Descarga cada mes cuando termine (y los que falten) y guárdalos junto a tus respaldos diarios.
+      Lo que ya respaldaste se recuerda en este equipo.</p>
+    <div id="rvCaja"></div>
+  </div>`;
+}
+function rvPintar(){
+  const caja = document.getElementById('rvCaja');
+  if(!caja) return;
+  const est = rvEstado, falt = rvFaltantes();
+  const COL = { ok:{bg:'#ecfdf5',bd:'#a7f3d0',fg:'#065f46'}, error:{bg:'#fef2f2',bd:'#fecaca',fg:'#991b1b'}, info:{bg:'#eff6ff',bd:'#bfdbfe',fg:'#1e40af'} };
+  const msg = est.msg ? `<div style="margin:10px 0;padding:9px 11px;border-radius:8px;font-size:12.5px;background:${COL[est.msg.tipo].bg};border:1px solid ${COL[est.msg.tipo].bd};color:${COL[est.msg.tipo].fg}">${est.msg.html}</div>` : '';
+  let tabla;
+  if(est.error && !est.meses) tabla = `<div class="empty" style="color:var(--red)">No se pudo leer: ${est.error} <button class="btn btn-ghost btn-sm" id="rvReintentar">🔄 Reintentar</button></div>`;
+  else if(!est.meses) tabla = `<div class="empty">⏳ Contando las ventas por mes…</div>`;
+  else if(!est.meses.length) tabla = `<div class="empty">No hay ventas en la base.</div>`;
+  else tabla = `<div class="table-wrap"><table style="min-width:0">
+      <thead><tr><th>Mes</th><th class="num">Órdenes</th><th class="num">Líneas</th><th>Respaldo en este equipo</th><th></th></tr></thead>
+      <tbody>${est.meses.slice().reverse().map(m => {
+        const s = rvEstadoMes(m), f = s.reg ? new Date(s.reg.t).toLocaleDateString('es-PE') : '';
+        const etq = s.e === 'ok' ? `<span class="badge b-ok">✓ ${f}</span>`
+          : s.e === 'cambio' ? `<span class="badge b-late" title="Al respaldar: ${s.reg.ordenes} órdenes, ${s.reg.lineas} líneas">⚠ cambió desde el ${f}</span>`
+          : s.e === 'curso' ? `<span style="color:var(--c-muted)">mes en curso</span>`
+          : `<span class="badge b-miss">falta</span>`;
+        return `<tr><td>${rvNombreMes(m.mes)}</td><td class="num">${m.ordenes.toLocaleString('es-PE')}</td><td class="num">${m.lineas.toLocaleString('es-PE')}</td>
+          <td>${etq}</td><td><button class="btn btn-ghost btn-sm" data-rvmes="${m.mes}" ${est.ocupado ? 'disabled' : ''}>⬇ Descargar</button></td></tr>`;
+      }).join('')}</tbody></table></div>`;
+  caja.innerHTML = `
+    <div class="toolbar" style="margin-bottom:10px">
+      <button class="btn btn-primary" id="rvFaltantes" ${est.ocupado || !falt.length ? 'disabled' : ''}>⬇ Descargar los que faltan${falt.length ? ' (' + falt.length + ')' : ''}</button>
+      ${est.meses && !falt.length ? '<span class="hint" style="margin:0;align-self:center">✓ Todos los meses cerrados están respaldados en este equipo.</span>' : ''}
+    </div>
+    ${msg}${tabla}
+    <div style="border-top:1px solid var(--c-line);margin-top:16px;padding-top:12px">
+      <h3 style="margin:0 0 4px;font-size:14px">Restaurar desde un archivo</h3>
+      <p class="hint" style="margin:0 0 8px">Carga en la base las órdenes del archivo que <b>falten</b>. Lo que ya está no se toca, así que se puede repetir sin duplicar nada.</p>
+      <div class="toolbar" style="margin:0"><input type="file" id="rvArchivo" accept=".gz,.json" ${est.ocupado ? 'disabled' : ''}>
+        <button class="btn btn-ghost" id="rvRestaurar" ${est.ocupado ? 'disabled' : ''}>⬆ Restaurar</button></div>
+    </div>`;
+  const $ = id => document.getElementById(id);
+  if($('rvReintentar')) $('rvReintentar').onclick = () => { rvEstado.error = null; rvLeerMeses(); };
+  $('rvFaltantes').onclick = () => rvDescargar(rvFaltantes().map(m => m.mes));
+  caja.querySelectorAll('[data-rvmes]').forEach(b => b.onclick = () => rvDescargar([b.dataset.rvmes]));
+  $('rvRestaurar').onclick = () => rvRestaurar(($('rvArchivo').files || [])[0]);
+}
+function rvMontar(){
+  if(!document.getElementById('rvCaja')) return;
+  if(!rvEstado.ocupado) rvEstado.msg = null;      // al volver a la página, sin el aviso de la vez anterior
+  rvPintar();
+  if(!rvEstado.cargando && !rvEstado.ocupado) rvLeerMeses();
+}
+
 RENDERERS.admin = function(){
   const el=document.getElementById('page-admin');
   el.innerHTML=`
@@ -10868,6 +11108,7 @@ RENDERERS.admin = function(){
         </div>
       </div>
     </div>
+    ${(leyendoDeLaBase() && currentRole() && currentRole().domain === 'planilla+inventario') ? rvCardHTML() : ''}
     <div class="card danger-zone">
       <h2>Cargar información</h2>
       <p class="hint" style="margin-top:0">Reemplaza Empleados, Horarios, Descuentos, Pagos extra, Días libres/Vacaciones, Propinas, Validación de tarjeta y ConsiderarHoraExtra con el contenido del Excel. Las marcaciones no se modifican.</p>
@@ -10949,6 +11190,7 @@ RENDERERS.admin = function(){
   document.getElementById('admExport').onclick=adminExport;
   document.getElementById('admImport').onclick=adminImport;
   gsBindControls();
+  rvMontar();
 };
 
 function adminExport(){
@@ -19201,7 +19443,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-10.1';
+const APP_VERSION = '2026-12-10.2';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────

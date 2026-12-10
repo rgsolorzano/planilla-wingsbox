@@ -21,7 +21,7 @@
 /* La versión de ESTE archivo. El arranque la coteja con la del index y avisa
    si no coinciden: una subida a medias deja un .mjs viejo en caché sirviendo
    código que ya se arregló, y eso costó una tarde de dar vueltas. */
-export const VERSION = '2026-12-10.1';
+export const VERSION = '2026-12-10.2';
 
 /* ── Conversiones, equivalentes a las del exportador en Python ───────────── */
 
@@ -866,9 +866,8 @@ export const TABLAS_RESPALDO = [
   { esquema: 'externo', tabla: 'caja_dia',        clave: ['fecha', 'fuente'], referencia: true },
   /* Las ventas de IDBI (externo.ventas_orden y ventas_producto) NO van en el
      respaldo diario: son ~40 000 filas y crecen cada día (el archivo pasaría
-     de pocos MB a más de 60). Se pueden volver a traer de IDBI, y mientras el
-     spreadsheet de Analítica siga vivo, también de él (cargar-analitica.js).
-     Antes de retirar el spreadsheet se les dará un respaldo propio. */
+     de pocos MB a más de 60). Tienen su propio respaldo, un archivo por mes
+     (Administración general → Respaldo de ventas; db/66_respaldo_ventas.sql). */
 ];
 
 export async function crearRespaldo(sb, { alAvanzar = () => {}, tablas = TABLAS_RESPALDO } = {}){
