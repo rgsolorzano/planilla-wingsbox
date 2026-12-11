@@ -188,17 +188,17 @@ def cuadre_de_alas(page):
 
 
 def consumo_y_rendimiento(page):
-    """Consumo y rendimiento con «Filtra alertas» activado: ayer y hoy."""
+    """Consumo y rendimiento con «Filtra alertas» activado: anteayer y ayer."""
     page.evaluate("""() => {
         goto('inventarioConsolidado');
         const hoy = fechaEnLima();
-        invConsFilter = { desde: fechaMasDias(hoy, -1), hasta: hoy };
+        invConsFilter = { desde: fechaMasDias(hoy, -2), hasta: fechaMasDias(hoy, -1) };
         invConsSoloAlertas = true;
         RENDERERS.inventarioConsolidado();
     }""")
     _esperar(page, """(() => {
         const hoy = fechaEnLima();
-        const R = invPorcionesRango(fechaMasDias(hoy, -1), hoy);
+        const R = invPorcionesRango(fechaMasDias(hoy, -2), fechaMasDias(hoy, -1));
         return !vpdEstado.cargando && (vpdEstado.rango === R.desde + '|' + R.hasta || !!vpdEstado.error);
     })()""", ESPERA_PANTALLA_MS, "porciones de ventas (Consumo y rendimiento)")
     if page.evaluate("!!vpdEstado.error"):
@@ -207,17 +207,17 @@ def consumo_y_rendimiento(page):
     return _foto(page, "#page-inventarioConsolidado .card:has(h2:has-text('Consumo y rendimiento'))")
 
 
-def cotejos_ayer_y_hoy(page):
-    """Cotejos de bebidas: ayer y hoy, agrupado por día."""
+def cotejos_anteayer_y_ayer(page):
+    """Cotejos de bebidas: anteayer y ayer, agrupado por día."""
     page.evaluate("""() => {
         goto('cotejos');
         const hoy = fechaEnLima();
-        cotFilter = { desde: fechaMasDias(hoy, -1), hasta: hoy, agrup: 'dia' };
+        cotFilter = { desde: fechaMasDias(hoy, -2), hasta: fechaMasDias(hoy, -1), agrup: 'dia' };
         RENDERERS.cotejos();
     }""")
     _esperar(page, """(() => {
         const hoy = fechaEnLima();
-        const clave = fechaMasDias(hoy, -1) + '|' + hoy;
+        const clave = fechaMasDias(hoy, -2) + '|' + fechaMasDias(hoy, -1);
         return !cotEstado.cargando && (cotEstado.rango === clave || !!cotEstado.error);
     })()""", ESPERA_PANTALLA_MS, "ventas de IDBI (Cotejos)")
     if page.evaluate("!!cotEstado.error"):
