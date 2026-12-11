@@ -1,10 +1,6 @@
 name: Cotejos (2:00 p. m.)
 
 on:
-  schedule:
-    # GitHub usa UTC. Lima es UTC-5 todo el año: 14:07 hora de Lima.
-    # Se evita el minuto 0 porque GitHub retrasa más los flujos de la hora en punto.
-    - cron: "7 19 * * *"
   workflow_dispatch:
     inputs:
       solo_correo:
