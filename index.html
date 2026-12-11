@@ -7111,7 +7111,12 @@ function cotVentasDia(nombreVenta, fecha){
    el stock de Consolidado Bebidas (consBebidasFilter), porque ambos cuadros
    viven en esa página (2026-12-11). Aquí solo queda lo propio de Cotejos:
    cómo se agrupa (día, semana o mes). */
-let cotFilter = { agrup:'dia' };
+let cotFilter = { agrup:'dia', tipo:'todos' };
+/* Filtro «Mostrar» (2026-12-11; reemplaza a «Agrupar por», que ya no se ofrece:
+   el cuadro siempre va por día). tipo: todos | gaseosas | cervezas | refrescos.
+   Un tipo ausente (p. ej. el reporte automático) cuenta como «todos». */
+const COT_CERVEZAS = ['CORONA','CUSQUEÑA DORADA 310 ML','CUSQUEÑA NEGRA 310 ML','CUSQUEÑA TRIGO 310 ML','PILSEN 305 ML'].map(vpdNormalizar);
+const cotEsCerveza = b => COT_CERVEZAS.includes(vpdNormalizar(b.venta));
 
 // Días (YYYY-MM-DD) entre dos fechas inclusive, en orden.
 function cotDiasDe(desde, hasta){
@@ -7180,7 +7185,9 @@ function cotejosCuadroHTML(){
     }
   }
   const periodos = cotPeriodos(desde, hasta, agrup);
-  const bebs = cotobebidasOrden();
+  const tipo = cotFilter.tipo || 'todos';
+  const bebs = cotobebidasOrden().filter(b =>
+    tipo==='todos' || (tipo==='cervezas' && cotEsCerveza(b)) || (tipo==='gaseosas' && !cotEsCerveza(b)));
   const n = v => (v===null||v===undefined) ? '<span style="opacity:.35">—</span>' : String(v);
   const sgn = v => v===null||v===undefined ? '<span style="opacity:.35">—</span>'
     : `<span style="color:${v>0?'var(--green)':(v<0?'var(--red)':'inherit')};font-weight:${v===0?400:600}">${v>0?'+':''}${v}</span>`;
@@ -7202,7 +7209,7 @@ function cotejosCuadroHTML(){
 
   // REFRESCOS: debajo de las gaseosas. Solo con la base (necesita el catálogo de Platos).
   let cuerpoRef = '';
-  if(enBase && cotEstado.rango === claveR){
+  if(enBase && cotEstado.rango === claveR && (tipo==='todos' || tipo==='refrescos')){
     const guion = '<span style="opacity:.35">—</span>';
     cuerpoRef = `<tr style="background:var(--bg2)"><td class="mx-fix" colspan="${3*periodos.length+1}"><b>REFRESCOS</b></td></tr>`
       + COT_REFRESCOS.map(g=>{
@@ -7235,14 +7242,15 @@ function cotejosCuadroHTML(){
         ${botonVentas}
       </div>
       <div class="toolbar" style="flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin-top:12px">
-        <div class="field"><label>Agrupar por</label>
-          <select id="cotAgrup">
-            <option value="dia"    ${agrup==='dia'?'selected':''}>Día</option>
-            <option value="semana" ${agrup==='semana'?'selected':''}>Semana</option>
-            <option value="mes"    ${agrup==='mes'?'selected':''}>Mes</option>
+        <div class="field"><label>Mostrar</label>
+          <select id="cotTipo">
+            <option value="todos"    ${tipo==='todos'?'selected':''}>Todos</option>
+            <option value="gaseosas" ${tipo==='gaseosas'?'selected':''}>Solo gaseosas</option>
+            <option value="cervezas" ${tipo==='cervezas'?'selected':''}>Solo cervezas</option>
+            <option value="refrescos" ${tipo==='refrescos'?'selected':''}>Solo refrescos</option>
           </select></div>
       </div>
-      <p class="hint" style="margin-top:0">La semana siempre va de <b>lunes a domingo</b> y el mes es el <b>mes calendario completo</b>: el rango que elijas decide qué períodos entran, pero cada período se calcula entero. <b>Diferencia = Consumo − Ventas</b>. Un guion (—) significa que falta el conteo físico para calcular el consumo; nunca es un cero.${rangoCalc}</p>
+      <p class="hint" style="margin-top:0"><b>Diferencia = Consumo − Ventas</b>. Un guion (—) significa que falta el conteo físico para calcular el consumo; nunca es un cero.${rangoCalc}</p>
       ${!periodos.length ? `<p class="empty">Selecciona un rango de fechas válido.</p>`
         : `<div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(periodos.length,false)}px">
              ${alinColgroup(3, periodos.length, false)}
@@ -7268,8 +7276,8 @@ function cotejosBind(){
   const { desde, hasta } = consBebidasFilter, agrup = cotFilter.agrup;
   const R = anRangoNormalizado(desde, hasta, agrup);
   const claveR = R.desde+'|'+R.hasta;
-  const selAgrup = document.getElementById('cotAgrup');
-  if(selAgrup) selAgrup.onchange=()=>{ cotFilter = { agrup:selAgrup.value }; cotejosRepintar(); };
+  const selTipo = document.getElementById('cotTipo');
+  if(selTipo) selTipo.onchange=()=>{ cotFilter = { ...cotFilter, tipo:selTipo.value }; cotejosRepintar(); };
   const btnCot = document.getElementById('cotSync');
   if(btnCot) btnCot.onclick=async function(){
     this.disabled=true; this.textContent='Actualizando…'; cotFallido = null;
