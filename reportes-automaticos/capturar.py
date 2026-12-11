@@ -70,6 +70,12 @@ def sesion_app(correo, clave):
             contexto.add_init_script(
                 "try{localStorage.setItem('wb_fuente','base')}catch(e){}")
             page = contexto.new_page()
+            # Mensajes de error de la consola: solo para explicar un fallo en el
+            # correo (nunca se imprimen en el log, que es público).
+            page.__errores_consola = []
+            page.on("console", lambda m: page.__errores_consola.append(m.text[:300])
+                    if m.type == "error" else None)
+            page.on("pageerror", lambda e: page.__errores_consola.append(str(e)[:300]))
             _entrar(page, correo, clave)
             yield page
         finally:
@@ -113,8 +119,12 @@ def _entrar(page, correo, clave):
              "acceso a la app (¿falta el rol de la cuenta técnica en la base?)")
     _esperar(page, "window.__cargas >= 1", ESPERA_CARGA_MS,
              "carga de datos desde la base")
-    if page.evaluate("window.__cargaError"):
-        raise ErrorCaptura("La app no pudo cargar los datos de la base")
+    motivo = page.evaluate("window.__cargaError")
+    if motivo:
+        extra = " | consola: " + " || ".join(page.__errores_consola[-3:]) \
+            if getattr(page, "__errores_consola", None) else ""
+        raise ErrorCaptura(("La app no pudo cargar los datos de la base: "
+                            + str(motivo))[:700] + extra[:500])
     page.add_style_tag(content=CSS_CAPTURA)
 
 
