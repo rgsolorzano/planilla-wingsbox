@@ -100,7 +100,10 @@ def main(plan_nombre):
         print("ERROR  correo:", type(e).__name__)
 
     errores_wa = []
-    if para_wa and not solo_correo:
+    wa_configurado = any(os.environ.get(v) for v in ("WA_TOKEN", "WA_PHONE_ID", "WA_TO"))
+    if para_wa and not solo_correo and not wa_configurado:
+        print("AVISO  WhatsApp sin configurar: se omite (solo correo)")
+    elif para_wa and not solo_correo:
         try:
             token, phone_id = _env("WA_TOKEN"), _env("WA_PHONE_ID")
             destinos = [n.strip() for n in _env("WA_TO").split(",") if n.strip()]
