@@ -27,7 +27,7 @@ INVENTARIO_GSHEET_ID = "1MksESd_BTXZpccGCH3X1lvgq08IGEqBSBcmRnZXrAzU"
 # Módulos que necesita la cuenta técnica. La app decide qué menús mostrar por
 # correo (ACCOUNT_ROLES, en el navegador); la seguridad REAL de los datos la
 # imponen las políticas de la base (RLS) según el rol asignado en Supabase.
-MODULOS = ["alertaInsumos", "inventarioConsolidado", "cotejos"]
+MODULOS = ['alertaInsumos', 'inventarioConsolidado', 'cotejos', 'consolidadoStockBebidas']
 
 # Se aplica solo en la captura: oculta textos de ayuda y deja que las tablas
 # anchas se vean completas en la imagen.
@@ -208,12 +208,14 @@ def consumo_y_rendimiento(page):
 
 
 def cotejos_anteayer_y_ayer(page):
-    """Cotejos de bebidas: anteayer y ayer, agrupado por día."""
+    """Cotejos de bebidas (cuadro de Consolidado Bebidas): anteayer y ayer, por día."""
     page.evaluate("""() => {
-        goto('cotejos');
         const hoy = fechaEnLima();
-        cotFilter = { desde: fechaMasDias(hoy, -2), hasta: fechaMasDias(hoy, -1), agrup: 'dia' };
-        RENDERERS.cotejos();
+        // El rango es el filtro único de Consolidado Bebidas.
+        consBebidasFilter = { desde: fechaMasDias(hoy, -2), hasta: fechaMasDias(hoy, -1),
+                              categoria: '', busqueda: '' };
+        cotFilter = { agrup: 'dia' };
+        goto('consolidadoStockBebidas');
     }""")
     _esperar(page, """(() => {
         const hoy = fechaEnLima();
@@ -222,5 +224,5 @@ def cotejos_anteayer_y_ayer(page):
     })()""", ESPERA_PANTALLA_MS, "ventas de IDBI (Cotejos)")
     if page.evaluate("!!cotEstado.error"):
         raise ErrorCaptura("Las ventas no se pudieron cargar")
-    page.evaluate("RENDERERS.cotejos()")
-    return _foto(page, "#page-cotejos .card:has(table)")
+    page.evaluate("cotejosRepintar()")
+    return _foto(page, "#cotejosCuadro #cotejosCard")

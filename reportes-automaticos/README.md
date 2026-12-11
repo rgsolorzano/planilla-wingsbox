@@ -9,7 +9,7 @@ envía. No reescribe ninguna regla: lo que llega es lo que muestra la app.
 | 7:07 | Alerta de Insumos, pestaña «Stock mínimo» | ✅ | ✅ |
 | 7:07 | Cuadre de Alas (7 días, hasta ayer) | ✅ | ✅ |
 | 7:07 | Consumo y rendimiento (anteayer y ayer, con «Filtra alertas») | ✅ | — |
-| 14:07 | Cotejos de bebidas (anteayer y ayer, por día) | ✅ | — |
+| 14:07 | Cotejos de bebidas (anteayer y ayer, por día; es el cuadro Cotejos de Consolidado Bebidas) | ✅ | — |
 
 > **Repositorio público:** los registros de GitHub Actions los puede ver cualquiera. Por eso el
 > script no imprime datos del negocio ni sube las imágenes como *artifacts*. Mantén eso así.
