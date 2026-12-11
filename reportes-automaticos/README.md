@@ -8,8 +8,8 @@ envía. No reescribe ninguna regla: lo que llega es lo que muestra la app.
 |---|---|---|---|
 | 7:07 | Alerta de Insumos, pestaña «Stock mínimo» | ✅ | ✅ |
 | 7:07 | Cuadre de Alas (7 días, hasta ayer) | ✅ | ✅ |
-| 7:07 | Consumo y rendimiento (ayer y hoy, con «Filtra alertas») | ✅ | — |
-| 14:07 | Cotejos de bebidas (ayer y hoy, por día) | ✅ | — |
+| 7:07 | Consumo y rendimiento (anteayer y ayer, con «Filtra alertas») | ✅ | — |
+| 14:07 | Cotejos de bebidas (anteayer y ayer, por día) | ✅ | — |
 
 > **Repositorio público:** los registros de GitHub Actions los puede ver cualquiera. Por eso el
 > script no imprime datos del negocio ni sube las imágenes como *artifacts*. Mantén eso así.
@@ -97,7 +97,7 @@ Haz lo mismo con «Cotejos».
 * **Horas:** `cron` en `.github/workflows/*.yml` (en UTC; Lima = UTC−5). GitHub puede retrasar
   los flujos programados unos minutos u horas en momentos de mucha carga. Si necesitas puntualidad
   exacta, se puede disparar desde Supabase (pg_cron) con `workflow_dispatch`.
-* **Rangos y filtros:** funciones de `capturar.py` (`cuadre_de_alas`, `cotejos_ayer_y_hoy`, …).
+* **Rangos y filtros:** funciones de `capturar.py` (`cuadre_de_alas`, `cotejos_anteayer_y_ayer`, …).
 * **Si cambias una pantalla de la app** y un reporte deja de salir, el correo avisa; normalmente
   basta ajustar el selector en `capturar.py`.
 * **Versión de la API de Meta:** variable `WA_API_VERSION` (por defecto `v23.0`).
@@ -105,3 +105,51 @@ Haz lo mismo con «Cotejos».
 ## Prueba local
 `SOLO_CAPTURAR=./salida python ejecutar.py manana` (con `REPORT_EMAIL`, `REPORT_PASSWORD` y, si
 no tienes Chrome de Playwright, `CHROME_PATH`) guarda las imágenes en disco sin enviar nada.
+
+## Horario exacto con Supabase (pg_cron)
+
+El `schedule` de GitHub Actions no es puntual: puede retrasarse horas o saltarse una corrida.
+Para que salga a la hora, Supabase llama a GitHub (`workflow_dispatch`) con `pg_cron`.
+
+1. En GitHub: Settings → Developer settings → Personal access tokens → **Fine-grained tokens** →
+   *Generate new token*. Solo este repositorio, permiso **Actions: Read and write**, vencimiento a elección.
+2. En Supabase → SQL Editor (pega tu token donde dice `PEGA_AQUI_EL_TOKEN`):
+
+```sql
+create extension if not exists pg_net;
+create extension if not exists pg_cron;
+
+-- Esquema privado (core está expuesto por la API; este no).
+create schema if not exists automatizacion;
+revoke all on schema automatizacion from public, anon, authenticated;
+
+select vault.create_secret('PEGA_AQUI_EL_TOKEN', 'github_dispatch_token');
+
+create or replace function automatizacion.disparar_reporte(p_flujo text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_token text;
+begin
+  select decrypted_secret into v_token from vault.decrypted_secrets
+   where name = 'github_dispatch_token';
+  perform net.http_post(
+    url := 'https://api.github.com/repos/rgsolorzano/planilla-wingsbox/actions/workflows/'
+           || p_flujo || '/dispatches',
+    headers := jsonb_build_object(
+      'Authorization', 'Bearer ' || v_token,
+      'Accept', 'application/vnd.github+json',
+      'X-GitHub-Api-Version', '2022-11-28',
+      'User-Agent', 'wingsbox-pg-cron'),
+    body := jsonb_build_object('ref', 'main'));
+end $$;
+revoke all on function automatizacion.disparar_reporte(text) from public, anon, authenticated;
+
+-- Horas en UTC (Lima = UTC-5): 7:07 → 12:07, 14:07 → 19:07.
+select cron.schedule('reportes-manana', '7 12 * * *',
+  $$select automatizacion.disparar_reporte('reportes-manana.yml')$$);
+select cron.schedule('reportes-cotejos', '7 19 * * *',
+  $$select automatizacion.disparar_reporte('reportes-cotejos.yml')$$);
+```
+
+3. Prueba: `select automatizacion.disparar_reporte('reportes-manana.yml');` → en la pestaña
+   Actions debe aparecer una corrida nueva (evento *workflow_dispatch*).
+4. Cuando funcione, se quitan las líneas `schedule:` de los dos flujos para que no corran dos veces.

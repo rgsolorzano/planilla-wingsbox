@@ -29,13 +29,13 @@ PLANES = {
         "reportes": [
             ("Insumos en alerta · Stock mínimo", capturar.insumos_en_alerta, True),
             ("Cuadre de Alas · hasta ayer", capturar.cuadre_de_alas, True),
-            ("Consumo y rendimiento · ayer y hoy (solo alertas)", capturar.consumo_y_rendimiento, False),
+            ("Consumo y rendimiento · anteayer y ayer (solo alertas)", capturar.consumo_y_rendimiento, False),
         ],
     },
     "cotejos": {
         "asunto": "Wingsbox · Cotejos de las 2 p. m.",
         "reportes": [
-            ("Cotejos de bebidas · ayer y hoy", capturar.cotejos_ayer_y_hoy, False),
+            ("Cotejos de bebidas · anteayer y ayer", capturar.cotejos_anteayer_y_ayer, False),
         ],
     },
 }
