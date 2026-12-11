@@ -717,7 +717,6 @@
     <section class="page" id="page-estadisticasDiaSemana"></section>
     <section class="page" id="page-flujoCaja"></section>
     <section class="page" id="page-evolucionGastos"></section>
-    <section class="page" id="page-cotejos"></section>
     <section class="page" id="page-remarketing"></section>
     <section class="page" id="page-reportesInternos"></section>
     <section class="page" id="page-platos"></section>
@@ -831,6 +830,18 @@ function fechaEnLima(d){
 function rangoUlt3DiasCompletos(){
   const hoy = fechaEnLima();
   return { desde: fechaMasDias(hoy, -3), hasta: fechaMasDias(hoy, -1) };
+}
+/* Últimos 3 días calendario terminando HOY (hoy y los dos anteriores).
+   Con hoy = 11/12/2026 → 09/12/2026 … 11/12/2026. */
+function rangoUlt3DiasHastaHoy(){
+  const hoy = fechaEnLima();
+  return { desde: fechaMasDias(hoy, -2), hasta: hoy };
+}
+/* Últimos 15 días calendario terminando HOY (hoy y los 14 anteriores).
+   Con hoy = 11/12/2026 → 27/11/2026 … 11/12/2026. */
+function rangoUlt15Dias(){
+  const hoy = fechaEnLima();
+  return { desde: fechaMasDias(hoy, -14), hasta: hoy };
 }
 /* Últimos 6 meses calendario contando el actual como el primero: desde el
    día 1 del mes que está cinco meses atrás, hasta HOY.
@@ -1480,6 +1491,7 @@ function hayEdicionEnCurso(page){
 /* refresco: lo llama una carga que terminó en segundo plano, no el usuario.
    Si la pantalla tiene algo a medio escribir, se deja como está. */
 function goto(page, { refresco = false, pantallaLimpia = false } = {}){
+  if(page === 'cotejos') page = 'consolidadoStockBebidas';   // Cotejos ahora vive dentro de Consolidado Bebidas
   /* pantallaLimpia: quien llama ya comprobó, ANTES de cambiar el estado, que
      no había nada sin guardar (la puesta al día con lo de otros). Volver a
      mirarlo aquí daría un falso positivo: el detector de Producción compara
@@ -7038,16 +7050,11 @@ function cotVentasDia(nombreVenta, fecha){
   return d[vpdNormalizar(nombreVenta)] || 0;
 }
 
-/* Rango por defecto: los dos meses anteriores terminando AYER (hoy nunca
-   entra, porque su jornada aún no ha cerrado). Si hoy es 07/10/2026 →
-   07/08/2026 → 06/10/2026. Se calcula con aritmética de calendario sobre la
-   fecha de Lima, sin objetos Date locales. */
-function cotRangoPorDefecto(){
-  // Últimos 3 días calendario completos; hoy nunca entra (helper compartido).
-  const r = rangoUlt3DiasCompletos();
-  return { desde:r.desde, hasta:r.hasta, agrup:'dia' };
-}
-let cotFilter = cotRangoPorDefecto();
+/* Cotejos ya no tiene su propio rango de fechas: usa el MISMO Desde/Hasta que
+   el stock de Consolidado Bebidas (consBebidasFilter), porque ambos cuadros
+   viven en esa página (2026-12-11). Aquí solo queda lo propio de Cotejos:
+   cómo se agrupa (día, semana o mes). */
+let cotFilter = { agrup:'dia' };
 
 // Días (YYYY-MM-DD) entre dos fechas inclusive, en orden.
 function cotDiasDe(desde, hasta){
@@ -7093,10 +7100,11 @@ let cotAutoCargaIntentada = false;
    botón «Reintentar». */
 const COT_VIGENCIA_MS = 5 * 60 * 1000;
 let cotFallido = null;
-RENDERERS.cotejos = function(){
-  const el=document.getElementById('page-cotejos');
-  if(!el) return;
-  const { desde, hasta, agrup } = cotFilter;
+/* Devuelve el HTML del cuadro «Cotejos» (sin la cabecera de la página). Lo
+   incluye RENDERERS.consolidadoStockBebidas arriba del stock; su botón y su
+   selector se enganchan con cotejosBind() después de pintar. */
+function cotejosCuadroHTML(){
+  const { desde, hasta } = consBebidasFilter, agrup = cotFilter.agrup;
   const R = anRangoNormalizado(desde, hasta, agrup);
   // Las ventas se piden sobre el rango de CÁLCULO, no sobre el visual.
   const enBase = leyendoDeLaBase(), claveR = R.desde+'|'+R.hasta;
@@ -7105,13 +7113,13 @@ RENDERERS.cotejos = function(){
     if(isAuthorized() && !cotEstado.cargando && cotFallido!==claveR && (cotEstado.rango!==claveR || vieja)){
       cotCargarVentas(R.desde, R.hasta, {forzar:true}).then(ok=>{
         cotFallido = ok ? null : claveR;
-        if(currentPage==='cotejos') RENDERERS.cotejos();
+        if(currentPage==='consolidadoStockBebidas') cotejosRepintar();
       });
     }
   } else if(isAuthorized() && !cotEstado.cargando && cotEstado.rango!==claveR){
     if(!cotAutoCargaIntentada || cotFilter._recargar){
       cotAutoCargaIntentada = true; cotFilter._recargar = false;
-      cotCargarVentas(R.desde, R.hasta).then(()=>{ if(currentPage==='cotejos') RENDERERS.cotejos(); });
+      cotCargarVentas(R.desde, R.hasta).then(()=>{ if(currentPage==='consolidadoStockBebidas') cotejosRepintar(); });
     }
   }
   const periodos = cotPeriodos(desde, hasta, agrup);
@@ -7146,22 +7154,21 @@ RENDERERS.cotejos = function(){
   const rangoCalc = (R.desde!==desde || R.hasta!==hasta)
     ? `<span class="hint" style="margin-left:8px">Rango de cálculo: <b>${fmtFecha(R.desde)} → ${fmtFecha(R.hasta)}</b></span>` : '';
 
-  el.innerHTML=`
-    <div class="page-head"><div><h1>🔎 Cotejos</h1>
-      <p>Ventas reales frente al consumo deducido del inventario físico y sus movimientos.
-      Fuentes: ${fuenteVentas}, Stock Diario Bebidas y Registrar movimiento.${metaStr}</p></div>
-      ${botonVentas}</div>
-    <div class="card">
-      <div class="toolbar" style="flex-wrap:wrap;gap:10px 16px;align-items:flex-end">
-        <div class="field"><label>Desde</label><input type="date" id="cotDesde" value="${desde}"></div>
-        <div class="field"><label>Hasta</label><input type="date" id="cotHasta" value="${hasta}"></div>
+  return `
+    <div class="card" id="cotejosCard">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div><h2 style="margin:0 0 4px">🔎 Cotejos</h2>
+          <p class="hint" style="margin:0">Ventas reales frente al consumo deducido del inventario físico y sus movimientos.
+          Fuentes: ${fuenteVentas}, Stock Diario Bebidas y Registrar movimiento.${metaStr}</p></div>
+        ${botonVentas}
+      </div>
+      <div class="toolbar" style="flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin-top:12px">
         <div class="field"><label>Agrupar por</label>
           <select id="cotAgrup">
             <option value="dia"    ${agrup==='dia'?'selected':''}>Día</option>
             <option value="semana" ${agrup==='semana'?'selected':''}>Semana</option>
             <option value="mes"    ${agrup==='mes'?'selected':''}>Mes</option>
           </select></div>
-        <button class="btn btn-ghost btn-sm" id="cotClear" style="align-self:flex-end">🗑 Limpiar</button>
       </div>
       <p class="hint" style="margin-top:0">La semana siempre va de <b>lunes a domingo</b> y el mes es el <b>mes calendario completo</b>: el rango que elijas decide qué períodos entran, pero cada período se calcula entero. <b>Diferencia = Consumo − Ventas</b>. Un guion (—) significa que falta el conteo físico para calcular el consumo; nunca es un cero.${rangoCalc}</p>
       ${!periodos.length ? `<p class="empty">Selecciona un rango de fechas válido.</p>`
@@ -7173,17 +7180,22 @@ RENDERERS.cotejos = function(){
              <tbody>${cuerpo}</tbody>
            </table></div>`}
     </div>`;
+}
 
-  const aplicar=()=>{
-    const d=document.getElementById('cotDesde').value, h=document.getElementById('cotHasta').value;
-    if(d&&h&&d>h){ toast('Rango inválido: "Desde" no puede ser posterior a "Hasta".','error'); return; }
-    cotFilter={ desde:d, hasta:h, agrup:document.getElementById('cotAgrup').value };
-    RENDERERS.cotejos();
-  };
-  document.getElementById('cotDesde').onchange=aplicar;
-  document.getElementById('cotHasta').onchange=aplicar;
-  document.getElementById('cotAgrup').onchange=aplicar;
-  document.getElementById('cotClear').onclick=()=>{ cotFilter=cotRangoPorDefecto(); RENDERERS.cotejos(); };
+// Repinta SOLO el cuadro de Cotejos (al terminar de leer las ventas o al cambiar
+// «Agrupar por»): el resto de la página —y el campo de búsqueda— no se toca.
+function cotejosRepintar(){
+  const cont = document.getElementById('cotejosCuadro');
+  if(!cont) return;
+  cont.innerHTML = cotejosCuadroHTML();
+  cotejosBind();
+}
+function cotejosBind(){
+  const { desde, hasta } = consBebidasFilter, agrup = cotFilter.agrup;
+  const R = anRangoNormalizado(desde, hasta, agrup);
+  const claveR = R.desde+'|'+R.hasta;
+  const selAgrup = document.getElementById('cotAgrup');
+  if(selAgrup) selAgrup.onchange=()=>{ cotFilter = { agrup:selAgrup.value }; cotejosRepintar(); };
   const btnCot = document.getElementById('cotSync');
   if(btnCot) btnCot.onclick=async function(){
     this.disabled=true; this.textContent='Actualizando…'; cotFallido = null;
@@ -7191,9 +7203,10 @@ RENDERERS.cotejos = function(){
     cotFallido = ok ? null : claveR;
     if(ok) toast(`Ventas actualizadas: ${cotEstado.unidades.toLocaleString('es-PE')} unidad(es) en ${cotEstado.filas.toLocaleString('es-PE')} fila(s).`,'success');
     else toast('No se pudieron actualizar las ventas: '+(cotEstado.error||'error desconocido'),'error');
-    RENDERERS.cotejos();
+    cotejosRepintar();
   };
-};
+}
+
 // Las 21 bebidas, en su orden fijo. Nunca se oculta una por tener 0.
 function cotobebidasOrden(){ return cotejoBebidasResueltas(); }
 
@@ -7727,7 +7740,7 @@ function meseroOptions(selected){
    que está vacío en la cuenta de inventario. No se modifica filtroToolbar()
    porque la comparten otros módulos. */
 function propFiltroToolbar(f){
-  const R = rangoUlt3SemanasConActual();
+  const R = rangoUlt3DiasHastaHoy();
   return `
     <div class="toolbar" style="margin-bottom:12px;flex-wrap:wrap">
       <div class="field"><label>Filtrar mesero</label><select id="prFEmp"><option value="">Todos</option>${propMeseroPadron().map(e=>`<option value="${e.id}" ${f.emp===e.id?'selected':''}>${e.nombre}</option>`).join('')}</select></div>
@@ -7736,7 +7749,7 @@ function propFiltroToolbar(f){
       <div class="field"><label>Tipo de propina</label><select id="prFTipo"><option value="">Todos</option>${TIPOS_PROPINA.map(t=>`<option value="${t}" ${f.tipo===t?'selected':''}>${TIPO_PROPINA_LABEL[t]}</option>`).join('')}</select></div>
       <div class="field"><label>Desde</label><input type="date" id="prFDesde" value="${f.desde||''}"></div>
       <div class="field"><label>Hasta</label><input type="date" id="prFHasta" value="${f.hasta||''}"></div>
-      <button class="btn btn-ghost btn-sm" id="prFClear" title="Vuelve al período por defecto: las dos últimas semanas completas más la semana en curso (${fmtFecha(R.desde)} – ${fmtFecha(R.hasta)})">Últimas 3 semanas</button>
+      <button class="btn btn-ghost btn-sm" id="prFClear" title="Vuelve al período por defecto: hoy y los dos días anteriores (${fmtFecha(R.desde)} – ${fmtFecha(R.hasta)})">Últimos 3 días</button>
       <button class="btn btn-ghost btn-sm" id="prFAll" title="Quita el filtro de fechas y muestra todo el historial (puede tardar si hay muchos registros)">Ver todo el historial</button>
     </div>`;
 }
@@ -7838,7 +7851,42 @@ let lastMarcacion = { empleadoId: null, fecha: null };
 // Filtro de visualización del cuadro "Marcaciones" (rango de fechas + empleado).
 // Solo afecta qué filas se muestran; nunca modifica S.mar, cálculos, exportaciones
 // ni la sincronización con Google Sheets (se aplica únicamente al renderizar).
-let marFilter = { emp:'', desde:'', hasta:'' };
+/* Carga de horas: por defecto solo los últimos 15 días (hoy hacia atrás), del
+   más reciente al más antiguo. Solo limita la VISTA: S.mar no se toca. */
+let marFilter = (()=>{ const R = rangoUlt15Dias(); return { emp:'', desde:R.desde, hasta:R.hasta }; })();
+let marSort = { col:'fecha', dir:-1 };   // dir: 1 ascendente, -1 descendente
+const MAR_SORT_COLS = { fecha:'Fecha', empleado:'Empleado', entrada:'Entrada real', salida:'Salida real', origen:'Origen', estado:'Estado' };
+window.marSetSort = function(col){
+  if(!MAR_SORT_COLS[col]) return;
+  // Mismo encabezado → invierte el sentido; otro → pasa a ese criterio en ascendente.
+  marSort = (marSort.col===col) ? { col, dir: -marSort.dir } : { col, dir:1 };
+  RENDERERS.marcaciones();
+};
+/* Ordena una copia de las marcaciones ya filtradas. Las horas vacías van
+   siempre al final, sea cual sea el sentido, y los empates se resuelven por
+   fecha descendente y empleado, para que el orden sea estable. */
+function marOrdenar(arr){
+  const { col, dir } = marSort;
+  const clave = m => {
+    switch(col){
+      case 'empleado': return nombreEmp(m.empleadoId);
+      case 'entrada':  return m.entradaReal || '';
+      case 'salida':   return m.salidaReal || '';
+      case 'origen':   return marOrigen(m);
+      case 'estado':   return (!m.entradaReal || !m.salidaReal) ? 1 : 0;
+      default:         return m.fecha;
+    }
+  };
+  const vacio = m => (col==='entrada' && !m.entradaReal) || (col==='salida' && !m.salidaReal);
+  return [...arr].sort((a,b)=>{
+    const va=vacio(a), vb=vacio(b);
+    if(va!==vb) return va ? 1 : -1;
+    const x=clave(a), y=clave(b);
+    let c = (typeof x==='number' && typeof y==='number') ? x-y : String(x).localeCompare(String(y),'es');
+    if(c) return c*dir;
+    return b.fecha.localeCompare(a.fecha) || nombreEmp(a.empleadoId).localeCompare(nombreEmp(b.empleadoId),'es');
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Configuración centralizada de la sincronización de marcaciones desde un
@@ -8032,7 +8080,7 @@ RENDERERS.marcaciones = function(){
   // ya usan Descuentos / Pagos extra / Propinas. Esto NUNCA toca S.mar: solo
   // decide qué filas se muestran en la tabla.
   const dataAll = [...S.mar].sort((a,b)=> a.fecha.localeCompare(b.fecha) || nombreEmp(a.empleadoId).localeCompare(nombreEmp(b.empleadoId)));
-  const data = aplicaFiltro(dataAll, marFilter);
+  const data = marOrdenar(aplicaFiltro(dataAll, marFilter));
 
   const hoy = fechaHoy();
   const manuales = data.filter(m=>marOrigen(m)==='manual').length;
@@ -8067,10 +8115,18 @@ RENDERERS.marcaciones = function(){
     </div>
     <div class="card">
       <h2>Marcaciones (${data.length} de ${dataAll.length}) <small style="color:var(--c-muted);font-weight:400">· ${manuales} manual(es)</small></h2>
-      ${filtroToolbar('mar', marFilter)}
+      <p class="hint" style="margin-top:0">${(marFilter.desde||marFilter.hasta)
+        ? `Mostrando ${marFilter.desde?fmtFecha(marFilter.desde):'el inicio'} – ${marFilter.hasta?fmtFecha(marFilter.hasta):'hoy'}. Por defecto se ven los <b>últimos 15 días</b>, del más reciente al más antiguo. Cambia las fechas o pulsa <b>Ver todo el historial</b>.`
+        : `Mostrando <b>todo el historial</b>. Pulsa <b>Últimos 15 días</b> para volver a la vista rápida.`} Haz clic en el título de una columna para ordenar.</p>
+      ${filtroToolbar('mar', marFilter, { limpiarTexto:'Últimos 15 días', limpiarTitulo:'Vuelve al período por defecto: hoy y los 14 días anteriores',
+        extra:'<button class="btn btn-ghost btn-sm" id="marFAll" title="Quita el filtro de fechas y muestra todas las marcaciones">Ver todo el historial</button>' })}
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Fecha</th><th>Empleado</th><th>Entrada real</th><th>Salida real</th><th>Origen</th><th>Estado</th><th>Acciones</th></tr></thead>
+          <thead><tr>${Object.keys(MAR_SORT_COLS).map(c=>{
+            const act = marSort.col===c, lbl = MAR_SORT_COLS[c];
+            const t = act ? `Ordenado por ${lbl} ${marSort.dir===1?'ascendente':'descendente'}. Clic para invertir.` : `Ordenar por ${lbl}`;
+            return `<th class="prs-th${act?' prs-act':''}" title="${t}" onclick="marSetSort('${c}')">${lbl} <span class="prs-ico">${act?(marSort.dir===1?'▲':'▼'):'⇅'}</span></th>`;
+          }).join('')}<th>Acciones</th></tr></thead>
           <tbody>
             ${data.length? data.map(m=>{
               const falta = !m.entradaReal || !m.salidaReal;
@@ -8109,7 +8165,9 @@ RENDERERS.marcaciones = function(){
     RENDERERS.marcaciones();
   };
   ['marFEmp','marFDesde','marFHasta'].forEach(id=> document.getElementById(id).onchange=marApplyF);
-  document.getElementById('marFClear').onclick=()=>{ marFilter={emp:'',desde:'',hasta:''}; RENDERERS.marcaciones(); };
+  document.getElementById('marFClear').onclick=()=>{ const R=rangoUlt15Dias(); marFilter={emp:'',desde:R.desde,hasta:R.hasta}; RENDERERS.marcaciones(); };
+  // Escape explícito: todo el historial. Solo quita las FECHAS; conserva el empleado elegido.
+  document.getElementById('marFAll').onclick=()=>{ marFilter={emp:marFilter.emp||'',desde:'',hasta:''}; RENDERERS.marcaciones(); };
 };
 
 // Editar una marcación: marca como "manual" ÚNICAMENTE el campo editado
@@ -8416,13 +8474,14 @@ async function sincronizarMarcacionesDesdeSheet(){
 }
 
 /* ---------- Filtro por empleado y rango de fecha (Descuentos / Pagos extra) ---------- */
-function filtroToolbar(prefix, f){
+function filtroToolbar(prefix, f, opc={}){
   return `
     <div class="toolbar" style="margin-bottom:12px">
       <div class="field"><label>Filtrar empleado</label><select id="${prefix}FEmp"><option value="">Todos</option>${S.emp.map(e=>`<option value="${e.id}" ${f.emp===e.id?'selected':''}>${e.nombre}</option>`).join('')}</select></div>
       <div class="field"><label>Desde</label><input type="date" id="${prefix}FDesde" value="${f.desde||''}"></div>
       <div class="field"><label>Hasta</label><input type="date" id="${prefix}FHasta" value="${f.hasta||''}"></div>
-      <button class="btn btn-ghost btn-sm" id="${prefix}FClear">Limpiar filtro</button>
+      <button class="btn btn-ghost btn-sm" id="${prefix}FClear" ${opc.limpiarTitulo?`title="${opc.limpiarTitulo}"`:''}>${opc.limpiarTexto||'Limpiar filtro'}</button>
+      ${opc.extra||''}
     </div>`;
 }
 function aplicaFiltro(arr, f){
@@ -8733,11 +8792,11 @@ window.libreDel=function(id){
    normalización (ver propinaItems / propMonto más arriba).
    ================================================================ */
 let editPropItem=null;       // item en edición (formato unificado), null = modo "nueva propina"
-/* Vista inicial de "Propinas registradas": las dos últimas semanas
-   COMPLETAS (sin la semana en curso). Solo limita la VISTA; el usuario
+/* Vista inicial de "Propinas registradas": los 3 últimos días, empezando
+   por hoy hacia atrás (desde 2026-12-11; antes eran 3 semanas). Solo limita la VISTA; el usuario
    puede cambiar el rango o pedir todo el historial, y el Consolidado de
    Propinas nunca pasa por este filtro. */
-let propFilter=(()=>{ const R=rangoUlt3SemanasConActual(); return {emp:'', tipo:'', desde:R.desde, hasta:R.hasta}; })();
+let propFilter=(()=>{ const R=rangoUlt3DiasHastaHoy(); return {emp:'', tipo:'', desde:R.desde, hasta:R.hasta}; })();
 /* Ordenamiento de "Propinas registradas". UN solo criterio activo a la vez.
    col: null | 'mesero' | 'tipo' | 'monto' | 'ov';  dir: 1 asc, -1 desc.
    col=null conserva el orden histórico por fecha descendente. */
@@ -8980,9 +9039,9 @@ RENDERERS.propinas = function(){
       <h2>Propinas registradas (${list.length})</h2>
       <p class="hint" style="margin-top:0">${rangoVista
         ? `Mostrando ${fmtFecha(propFilter.desde||list.length&&list[list.length-1].fecha||hoy)} – ${fmtFecha(propFilter.hasta||hoy)}.
-           Por defecto se cargan las <b>dos últimas semanas completas más la semana en curso</b> (lunes a domingo) para no recorrer todo el historial.
+           Por defecto se muestran los <b>3 últimos días</b> (hoy y los dos anteriores) para no recorrer todo el historial.
            Cambia las fechas para consultar cualquier otro período, o pulsa <b>Ver todo el historial</b>.`
-        : `Mostrando <b>todo el historial</b> (${list.length} registros). Pulsa <b>Últimas 3 semanas</b> para volver a la vista rápida.`}
+        : `Mostrando <b>todo el historial</b> (${list.length} registros). Pulsa <b>Últimos 3 días</b> para volver a la vista rápida.`}
         Nada de esto altera los registros guardados ni los totales del <b>Consolidado Propinas</b>, que sigue usando el historial completo.</p>
       ${propFiltroToolbar(propFilter)}
       <div class="table-wrap"><table>
@@ -9035,7 +9094,7 @@ RENDERERS.propinas = function(){
     desde:document.getElementById('prFDesde').value, hasta:document.getElementById('prFHasta').value}; RENDERERS.propinas(); };
   ['prFEmp','prFTipo','prFDesde','prFHasta'].forEach(id=> document.getElementById(id).onchange=prApplyF);
   document.getElementById('prFClear').onclick=()=>{
-    const R=rangoUlt3SemanasConActual();
+    const R=rangoUlt3DiasHastaHoy();
     propFilter={emp:'', tipo:'', desde:R.desde, hasta:R.hasta};   // vuelve a la vista por defecto
     RENDERERS.propinas();
   };
@@ -15459,11 +15518,106 @@ RENDERERS.alertaInsumos = function(){
    había más de lo que había hoy, y eso es un ingreso sin registrar o un
    conteo mal tomado: algo que alguien tiene que mirar, no que la pantalla
    deba disimular. */
-/* Mismo período que ANALÍTICA → Cotejos: los últimos 3 días calendario
-   completos, hoy excluido. Antes eran "anteayer → hoy" construidos con un
-   Date local, que además podía desplazar el día. */
-let cotejoLicFechaIni = rangoUlt3DiasCompletos().desde;
-let cotejoLicFechaFin = rangoUlt3DiasCompletos().hasta;
+/* Los 3 últimos días empezando por HOY hacia atrás (desde 2026-12-11): con
+   hoy = 11/12 muestra 09/12, 10/12 y 11/12. Antes eran los 3 días completos
+   anteriores a hoy. Como el último día es hoy, el consumo de hoy sale en
+   guion hasta que se registre el inventario de mañana. */
+let cotejoLicFechaIni = rangoUlt3DiasHastaHoy().desde;
+let cotejoLicFechaFin = rangoUlt3DiasHastaHoy().hasta;
+
+/* ─── Platos vendidos por día: HAPPY HOUR y TRAGOS ───────────────────────────
+   Segundo cuadro de Cotejo Licores. Comparte el rango de fechas del primero.
+   Cuenta, por día, las UNIDADES que IDBI vendió del producto de cada plato de
+   esos dos grupos (core.ventas_por_producto_dia, la misma lectura que
+   usan Porciones y Cotejos). La unión plato → producto es la de la pantalla
+   Platos (core.platos.producto_idbi), comparada sin distinguir mayúsculas.
+   Cuenta TODAS las ventas del producto, también las de precio 0: no aplica
+   la «regla de precio» de cada plato. Por eso un TRAGO y su HAPPY HOUR 2X35
+   (que comparten producto) muestran el mismo número. */
+const LIC_VENTAS_GRUPOS = ['HAPPY HOUR', 'TRAGOS'];
+const LIC_VENTAS_VIGENCIA_MS = 5 * 60 * 1000;
+let licVentas = { cargando:false, rango:null, error:null, platos:null, ventas:null, t:0, fallido:null };
+async function licVentasCargar(desde, hasta){
+  licVentas = { ...licVentas, cargando:true, error:null };
+  try{
+    const [platos, filas] = await Promise.all([
+      sbLeerTodo('platos', 'id,orden,grupo,activo,plato,producto_idbi', ['orden']),
+      ventasProductoDiaBase(desde, hasta)
+    ]);
+    const ventas = {};
+    for(const x of filas){
+      const dia = (ventas[x.f] = ventas[x.f] || {}), k = plClave(x.p);
+      dia[k] = (dia[k] || 0) + (Number(x.c) || 0);
+    }
+    licVentas = { cargando:false, rango:desde+'|'+hasta, error:null, platos, ventas, t:Date.now(), fallido:null };
+  }catch(e){
+    licVentas = { ...licVentas, cargando:false, rango:null, error:(e && e.message) || String(e), fallido:desde+'|'+hasta };
+  }
+}
+// Lanza la lectura si hace falta; al terminar repinta SOLO este cuadro.
+function licVentasAsegurar(){
+  if(!leyendoDeLaBase() || !isAuthorized() || licVentas.cargando) return;
+  const clave = cotejoLicFechaIni+'|'+cotejoLicFechaFin;
+  if(licVentas.fallido === clave) return;
+  if(licVentas.rango === clave && Date.now() - licVentas.t < LIC_VENTAS_VIGENCIA_MS) return;
+  licVentasCargar(cotejoLicFechaIni, cotejoLicFechaFin)
+    .then(()=>{ if(currentPage === 'cotejoLicores') licVentasRepintar(); });
+}
+function licVentasRepintar(){
+  const cont = document.getElementById('licVentasCuadro');
+  if(!cont) return;
+  cont.innerHTML = licVentasHTML();
+  const b = document.getElementById('licVentasReintentar');
+  if(b) b.onclick = ()=>{ licVentas.fallido = null; licVentasAsegurar(); licVentasRepintar(); };
+}
+function licVentasHTML(){
+  const clave = cotejoLicFechaIni+'|'+cotejoLicFechaFin;
+  const fechas = rangoFechas(cotejoLicFechaIni, cotejoLicFechaFin);
+  const cabecera = `<h2 style="margin:0 0 4px">🍹 Platos vendidos · HAPPY HOUR y TRAGOS</h2>
+    <p class="hint" style="margin:0 0 10px">Unidades vendidas por día (IDBI) de los platos de estos dos grupos, en el mismo rango de fechas de arriba.
+    Un TRAGO y su HAPPY HOUR comparten producto, así que muestran el mismo número. El día de hoy puede estar incompleto mientras el turno siga abierto.</p>`;
+  const tarjeta = cuerpo => `<div class="card">${cabecera}${cuerpo}</div>`;
+  if(!leyendoDeLaBase())
+    return tarjeta(`<div class="empty">Este cuadro lee las ventas de la base de datos y no está disponible en el modo anterior (Google Sheets).</div>`);
+  if(licVentas.error && licVentas.fallido === clave)
+    return tarjeta(`<p style="color:var(--red);margin:0 0 10px">No se pudieron leer las ventas: ${plEsc(licVentas.error)}</p>
+      <button class="btn btn-primary btn-sm" id="licVentasReintentar">🔄 Reintentar</button>`);
+  if(!licVentas.platos || licVentas.rango !== clave)
+    return tarjeta(`<div class="hint">Leyendo las ventas…</div>`);
+  if(!fechas.length) return tarjeta(`<div class="empty">Selecciona un rango de fechas válido.</div>`);
+
+  const num = v => Number(v).toLocaleString('es-PE', { maximumFractionDigits:2 });
+  const celda = v => `<td class="num" ${v===0?'style="color:var(--c-muted)"':''}>${num(v)}</td>`;
+  const hdr = fechas.map(f=>`<th class="num" style="background:#f8f5ff;white-space:nowrap;border-left:2px solid #c4b5fd">
+      <div style="font-weight:700;font-size:11px">${fmtFechaCorta(f)}</div>
+      <div style="font-weight:400;font-size:10px;color:var(--c-muted)">${DIAS[diaSemana(f)].slice(0,3)}</div></th>`).join('');
+  let cuerpo = '', hayFilas = false;
+  for(const g of LIC_VENTAS_GRUPOS){
+    const filas = [];
+    for(const pl of licVentas.platos){
+      if(plClave(pl.grupo) !== g) continue;
+      const k = plClave(pl.producto_idbi);
+      const vals = fechas.map(f => (licVentas.ventas[f] || {})[k] || 0);
+      const total = vals.reduce((a,b)=>a+b, 0);
+      if(pl.activo === false && total === 0) continue;   // un plato desactivado solo sale si vendió
+      filas.push({ pl, vals, total });
+    }
+    if(!filas.length) continue;
+    hayFilas = true;
+    const subt = fechas.map((_,i)=> filas.reduce((a,r)=>a+r.vals[i], 0));
+    cuerpo += `<tr style="background:var(--bg2)"><td class="mx-fix" colspan="${fechas.length+2}"><b>${plEsc(g)}</b></td></tr>`
+      + filas.map(r=>`<tr><td class="mx-fix">${plEsc(r.pl.plato)}${r.pl.activo===false?' <span class="badge b-late" title="Plato desactivado, pero vendió en este rango">inactivo</span>':''}</td>
+          ${r.vals.map(celda).join('')}<td class="num" style="font-weight:700;border-left:2px solid #c4b5fd">${num(r.total)}</td></tr>`).join('')
+      + `<tr style="font-weight:700"><td class="mx-fix">Total ${plEsc(g)}</td>${subt.map(v=>`<td class="num">${num(v)}</td>`).join('')}
+          <td class="num" style="border-left:2px solid #c4b5fd">${num(subt.reduce((a,b)=>a+b,0))}</td></tr>`;
+  }
+  if(!hayFilas) return tarjeta(`<div class="empty">No hay platos de los grupos ${LIC_VENTAS_GRUPOS.join(' y ')} en el catálogo de Platos.</div>`);
+  const horaLect = new Date(licVentas.t).toLocaleTimeString('es-PE', { hour:'2-digit', minute:'2-digit' });
+  return tarjeta(`<div class="mx-outer"><table class="mx-table">
+      <thead><tr><th class="mx-fix">Plato</th>${hdr}<th class="num" style="border-left:2px solid #c4b5fd">Total</th></tr></thead>
+      <tbody>${cuerpo}</tbody></table></div>
+      <p class="hint" style="margin:8px 0 0">Leído al ${horaLect}; se actualiza solo cada vez que entras o cambias el rango.</p>`);
+}
 
 RENDERERS.cotejoLicores = function(){
   const el = document.getElementById('page-cotejoLicores');
@@ -15627,7 +15781,10 @@ RENDERERS.cotejoLicores = function(){
         Gui&#243;n (&#8212;): falta el inventario de alguno de los dos d&#237;as, y no se asume cero.
         Filas en gris: sin inventario en ninguna fecha del per&#237;odo.
       </p>
-    </div>`;
+    </div>
+    <div id="licVentasCuadro">${licVentasHTML()}</div>`;
+  licVentasAsegurar();
+  { const b = document.getElementById('licVentasReintentar'); if(b) b.onclick = ()=>{ licVentas.fallido = null; licVentasAsegurar(); licVentasRepintar(); }; }
 
   ['cotLicIniF','cotLicFinF'].forEach(id=>{
     document.getElementById(id).onchange=()=>{
@@ -16186,9 +16343,11 @@ function stockBebidasExportar(){
 }
 
 /* ─── 11D-3: Consolidado de Stock de Bebidas ─── */
+/* Este Desde/Hasta es el ÚNICO filtro de fechas de la página: lo usan tanto el
+   cuadro Cotejos (arriba) como el historial de stock (abajo). */
 let consBebidasFilter = (()=>{
-  const hoy=new Date(), hace2=new Date(hoy.getTime()-2*86400000), fmt=d=>d.toISOString().slice(0,10);
-  return { desde:fmt(hace2), hasta:fmt(hoy), categoria:'', busqueda:'' };
+  const R = rangoUlt3DiasHastaHoy();
+  return { desde:R.desde, hasta:R.hasta, categoria:'', busqueda:'' };
 })();
 let consBebidasSoloAlertas = false; // filtro "Mostrar solo alertas"
 const CONS_BEB_MAX_DIAS = 60;
@@ -16299,19 +16458,28 @@ RENDERERS.consolidadoStockBebidas = function(){
      <select> de Categoría dejaron de existir aquí. Deben destructurarse. */
   const { desde, hasta, fechas, categoriaFiltro, bebidas: bebidasFiltradas } = consBebidasDatos();
 
+  const verCotejos = moduloPermitido('cotejos');   // ventas: solo quien tiene el módulo (multiboxes.peru)
   el.innerHTML=`
     <div class="page-head"><div><h1>📊 Consolidado de Stock de Bebidas</h1><p>Evolución histórica del stock diario. <span style="color:#dc2626">Celdas rojas</span>: inventario menor al stock mínimo configurado. Columna <b style="color:#7c3aed">Vacías</b>: botellas retornables esperadas menos inventario.
       Se listan solo las bebidas marcadas como <b>ACTIVO</b> en <b>Administración → Bebidas</b>; al desactivar una, sus registros históricos se conservan y reaparecen si se la vuelve a activar.</p></div></div>
     <div class="card">
-      <div class="form-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">
+      <div class="toolbar" style="margin-bottom:0">
         <div class="field"><label>Desde</label><input type="date" id="consBebDesde" value="${desde}"></div>
         <div class="field"><label>Hasta</label><input type="date" id="consBebHasta" value="${hasta}"></div>
+        <button class="btn btn-ghost btn-sm" id="consBebRango" title="Hoy y los dos días anteriores">Últimos 3 días</button>
+        <span class="hint" style="margin:0 0 6px 4px">Este rango vale para ${verCotejos ? 'los dos cuadros: <b>Cotejos</b> y el <b>historial de stock</b>' : 'el historial de stock'}.</span>
+      </div>
+    </div>
+    ${verCotejos ? `<div id="cotejosCuadro">${cotejosCuadroHTML()}</div>` : ''}
+    <div class="card">
+      <h2 style="margin:0 0 10px">📦 Stock de bebidas</h2>
+      <div class="form-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">
         <div class="field"><label>Categoría</label><select id="consBebCat">
           <option value="">Todas</option>
           ${CATEGORIAS_BEBIDAS.map(c=>`<option value="${c}" ${categoriaFiltro===c?'selected':''}>${c}</option>`).join('')}
         </select></div>
         <div class="field"><label>Buscar bebida</label><input id="consBebBusqueda" value="${consBebidasFilter.busqueda||''}" placeholder="Nombre…"></div>
-        <div class="field" style="align-self:end"><button class="btn btn-ghost btn-sm" id="consBebClear">Últimos 3 días</button></div>
+        <div class="field" style="align-self:end"><button class="btn btn-ghost btn-sm" id="consBebClear" title="Quita la categoría y la búsqueda">Limpiar filtros</button></div>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;align-self:flex-end;padding-bottom:4px">
           <input type="checkbox" id="consBebSoloAlertas" ${consBebidasSoloAlertas?'checked':''} style="width:16px;height:16px;cursor:pointer">
           <span style="font-size:13px;font-weight:500">Mostrar solo alertas</span>
@@ -16356,11 +16524,18 @@ RENDERERS.consolidadoStockBebidas = function(){
     else RENDERERS.consolidadoStockBebidas();         // respaldo defensivo
   };
   document.getElementById('consBebSoloAlertas').onchange=()=>{ consBebidasSoloAlertas=document.getElementById('consBebSoloAlertas').checked; RENDERERS.consolidadoStockBebidas(); };
+  // Limpiar filtros: solo los propios del historial (categoría y búsqueda); las fechas son comunes.
   document.getElementById('consBebClear').onclick=()=>{
-    const hoy=new Date(), hace2=new Date(hoy.getTime()-2*86400000), fmt=d=>d.toISOString().slice(0,10);
-    consBebidasFilter={ desde:fmt(hace2), hasta:fmt(hoy), categoria:'', busqueda:'' };
+    consBebidasFilter={ desde:consBebidasFilter.desde, hasta:consBebidasFilter.hasta, categoria:'', busqueda:'' };
     RENDERERS.consolidadoStockBebidas();
   };
+  // Últimos 3 días: restablece el rango común (hoy y los dos anteriores).
+  document.getElementById('consBebRango').onclick=()=>{
+    const R = rangoUlt3DiasHastaHoy();
+    consBebidasFilter={ ...consBebidasFilter, desde:R.desde, hasta:R.hasta };
+    RENDERERS.consolidadoStockBebidas();
+  };
+  if(verCotejos) cotejosBind();
   document.getElementById('consBebExport').onclick=()=>{
     const datos=[];
     // Se recalcula al pulsar: si la búsqueda cambió sin repintar la página,
@@ -20338,14 +20513,18 @@ const PLANILLA_NAV_HTML = document.getElementById('nav').innerHTML; // fallback 
 // ── Grupos accordion del dominio INVENTARIO (Wingsbox) ──
 const NAV_GROUPS_INVENTARIO = [
   { id:'inv-admin',  ico:'📂', label:'Administración y Configuración',
-    modules:['insumos','licores','bebidasAdmin','salonAdmin','menajeAdmin','cocinaAdmin','syncInventario'] },
+    modules:['insumos','licores','bebidasAdmin','salonAdmin','menajeAdmin','cocinaAdmin','syncInventario',
+      // 'platos' se movió aquí desde Analítica (2026-12-11). Solo cambia de lugar:
+      // sigue viéndolo únicamente quien lo tiene en ACCOUNT_ROLES (multiboxes.peru).
+      'platos'] },
   { id:'inv-diario', ico:'📝', label:'Registro Diario',
     // 'propinas' volvió a su grupo PROPINAS (ver NAV_GROUP_PROPINAS).
     modules:['produccion','invDiarioLicores','stockDiarioBebidas','invDiarioSalon','invDiarioMenaje','invDiarioCocina'] },
   { id:'inv-cons',   ico:'📊', label:'Consolidados y Cotejos',
-    // 'cotejos' (ventas vs inventario de bebidas) se movió aquí desde Analítica (2026-12-02).
-    // Solo cambia de lugar: sigue viéndolo únicamente quien lo tiene en ACCOUNT_ROLES.
-    modules:['inventarioConsolidado','alertaInsumos','cotejoLicores','cotejos','consolidadoStockBebidas','consolidadoSalon','consolidadoMenaje','consolidadoCocina'] },
+    // 'cotejos' (ventas vs inventario de bebidas) ya no es una página: desde
+    // 2026-12-11 es el primer cuadro de Consolidado Bebidas. El módulo sigue en
+    // ACCOUNT_ROLES y decide quién ve ese cuadro (ventas: solo multiboxes.peru).
+    modules:['inventarioConsolidado','alertaInsumos','cotejoLicores','consolidadoStockBebidas','consolidadoSalon','consolidadoMenaje','consolidadoCocina'] },
   { id:'inv-caja',   ico:'💰', label:'Caja',
     modules:['efectivoCaja','consolidadoCaja'] }
 ];
@@ -20375,7 +20554,7 @@ const NAV_GROUPS_PLANILLA = [
   { id:'pl-reportes', ico:'📊', label:'Planilla y Reportes',
     modules:['calculo','consolidado','boleta'] },
   { id:'anal',        ico:'📈', label:'Analítica',
-    modules:['consolidadoVentas','gananciaGrupo','evolucionVentas','estadisticasDiaSemana','flujoCaja','evolucionGastos','remarketing','reportesInternos','platos'] }
+    modules:['consolidadoVentas','gananciaGrupo','evolucionVentas','estadisticasDiaSemana','flujoCaja','evolucionGastos','remarketing','reportesInternos'] }
 ];
 
 // ── Labels e íconos de todos los módulos (inventario + planilla) ──
