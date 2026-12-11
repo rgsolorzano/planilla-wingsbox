@@ -6994,6 +6994,26 @@ RENDERERS.evolucionGastos = function(){
 const VPD_COL_CANTIDAD = colLetraAIndice('AQ');   // 42
 // ventasBeb[fecha]['NOMBRE NORMALIZADO'] = unidades vendidas (suma de AQ).
 let cotVentas = {};
+/* REFRESCOS en Cotejos (2026-12-11): jarras y vasos del grupo REFRESCOS de la
+   pantalla Platos, unidos en pocas filas. Se listan DEBAJO de las gaseosas.
+   Solo la columna VENTAS se llena (suma de las unidades vendidas en IDBI de los
+   productos de los platos del grupo); CONSUMO INVENTARIO y DIFERENCIA quedan en
+   guion hasta definir su lógica. La unión plato → producto es
+   core.platos.producto_idbi; si dos platos comparten producto (p. ej. JARRA
+   NORMAL y JARRA DE COMBO), ese producto se cuenta UNA sola vez por fila. */
+const COT_REFRESCOS = [
+  { nombre:'JARRA CAMU CAMU',     platos:['JARRA CAMU CAMU (1L) JARRA DE COMBO','JARRA CAMU CAMU (1L) JARRA NORMAL'] },
+  { nombre:'JARRA CHICHA MORADA', platos:['JARRA CHICHA MORADA (1 L) - COMBO','JARRA CHICHA MORADA (1 L) JARRA DE COMBO','JARRA CHICHA MORADA (1 L) JARRA NORMAL'] },
+  { nombre:'JARRA EMOLIENTE',     platos:['JARRA EMOLIENTE (1L) JARRA DE COMBO','JARRA EMOLIENTE (1L) JARRA NORMAL'] },
+  { nombre:'JARRA LIMONADA',      platos:['JARRA LIMONADA (1 L) JARRA NORMAL'] },
+  { nombre:'JARRA MARACUYÁ',      platos:['JARRA MARACUYÁ (1 L) - COMBO','JARRA MARACUYÁ (1 L) JARRA DE COMBO','JARRA MARACUYÁ (1 L) JARRA NORMAL'] },
+  { nombre:'VASO DE CHICHA',      platos:['VASO DE CHICHA ALMUERZO','VASO DE CHICHA BURGER/SALCHI','VASO DE CHICHA NORMAL'] },
+  { nombre:'VASO DE MARACUYÁ',    platos:['VASO DE MARACUYÁ ALMUERZO','VASO DE MARACUYÁ BURGER/SALCHI','VASO DE MARACUYÁ NORMAL'] },
+];
+// Sin tildes, mayúsculas ni espacios: «(1L)» y «(1 L)» son el mismo plato.
+const cotRefClave = t => vpdNormalizar(t).replace(/\s+/g,'');
+// cotRef.ventas[fecha][nombre de fila] = unidades; cotRef.sinPlato = platos de la lista que no están en el catálogo.
+let cotRef = { ventas:{}, sinPlato:[], error:null };
 let cotEstado = { cargando:false, rango:null, error:null, ultima:null, filas:0, unidades:0 };
 
 /* Carga las ventas de bebidas del rango. Suma AQ; NO cuenta filas, porque
@@ -7009,7 +7029,29 @@ async function cotCargarVentas(desde, hasta, opts={}){
     if(leyendoDeLaBase()){
       const setBeb = new Set(COTEJO_BEBIDAS.map(b=>vpdNormalizar(b.venta)));
       const acc = {}; let filasOk = 0, unidades = 0, noListado = 0;
-      for(const x of await ventasProductoDiaBase(desde, hasta)){
+      const filasVentas = await ventasProductoDiaBase(desde, hasta);
+      // REFRESCOS: si el catálogo de Platos falla, Cotejos de bebidas sigue funcionando.
+      const ref = { ventas:{}, sinPlato:[], error:null };
+      try{
+        const platos = await sbLeerTodo('platos', 'id,orden,grupo,activo,plato,producto_idbi', ['orden']);
+        const porClave = new Map();
+        for(const pl of platos) if(plClave(pl.grupo) === 'REFRESCOS') porClave.set(cotRefClave(pl.plato), pl);
+        const prodDeFila = new Map();            // producto normalizado → nombre de fila
+        for(const g of COT_REFRESCOS){
+          for(const nombrePlato of g.platos){
+            const pl = porClave.get(cotRefClave(nombrePlato));
+            if(!pl || !pl.producto_idbi){ ref.sinPlato.push(nombrePlato); continue; }
+            prodDeFila.set(vpdNormalizar(pl.producto_idbi), g.nombre);   // un producto = una sola vez
+          }
+        }
+        for(const x of filasVentas){
+          const fila = prodDeFila.get(vpdNormalizar(x.p)); if(!fila) continue;
+          const d = (ref.ventas[x.f] = ref.ventas[x.f] || {});
+          d[fila] = (d[fila] || 0) + (Number(x.c) || 0);
+        }
+      }catch(e){ ref.error = (e && e.message) || String(e); }
+      cotRef = ref;
+      for(const x of filasVentas){
         const prod = vpdNormalizar(x.p);
         if(!setBeb.has(prod)){ noListado += x.l; continue; }   // coincidencia EXACTA
         const cant = Number(x.c) || 0;
@@ -7158,6 +7200,21 @@ function cotejosCuadroHTML(){
     return `<tr><td class="mx-fix">${b.venta}${aviso}</td>${celdas}</tr>`;
   }).join('');
 
+  // REFRESCOS: debajo de las gaseosas. Solo con la base (necesita el catálogo de Platos).
+  let cuerpoRef = '';
+  if(enBase && cotEstado.rango === claveR){
+    const guion = '<span style="opacity:.35">—</span>';
+    cuerpoRef = `<tr style="background:var(--bg2)"><td class="mx-fix" colspan="${3*periodos.length+1}"><b>REFRESCOS</b></td></tr>`
+      + COT_REFRESCOS.map(g=>{
+          const celdas = periodos.map(p=>{
+            const v = p.fechas.reduce((a,f)=> a + ((cotRef.ventas[f]||{})[g.nombre] || 0), 0);
+            return `<td class="num" style="border-left:2px solid #e9d5ff">${cotRef.error ? guion : v}</td><td class="num">${guion}</td><td class="num">${guion}</td>`;
+          }).join('');
+          return `<tr><td class="mx-fix">${g.nombre}</td>${celdas}</tr>`;
+        }).join('');
+  }
+  const avisoRef = cotRef.error ? `<br><span style="color:var(--red)">No se pudieron leer los platos de REFRESCOS: ${plEsc(cotRef.error)}</span>`
+    : (cotRef.sinPlato.length ? `<br><span class="hint">Platos de REFRESCOS no encontrados en el catálogo (no suman): ${cotRef.sinPlato.map(plEsc).join(' · ')}</span>` : '');
   const horaLectura = cotEstado.ultima ? cotEstado.ultima.toLocaleTimeString('es-PE', { hour:'2-digit', minute:'2-digit' }) : '';
   const metaStr = cotEstado.error ? `<br><span style="color:var(--red)">Error al leer ventas: ${cotEstado.error}</span>`
     : (enBase && cotEstado.cargando) ? `<br><span class="hint">Leyendo las ventas…</span>`
@@ -7193,8 +7250,9 @@ function cotejosCuadroHTML(){
                <tr><th class="mx-fix" rowspan="2">Bebida</th>${thPer}</tr>
                <tr>${thSub}</tr>
              </thead>
-             <tbody>${cuerpo}</tbody>
+             <tbody>${cuerpo}${cuerpoRef}</tbody>
            </table></div>`}
+      ${avisoRef ? `<p class="hint" style="margin:8px 0 0">${avisoRef.replace(/^<br>/,'')}</p>` : ''}
     </div>`;
 }
 
