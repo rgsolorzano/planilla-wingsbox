@@ -170,6 +170,10 @@
   }
   .table-wrap table thead th:first-child{z-index:3;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
   .table-wrap table tfoot td:first-child{background:#2e1065;font-weight:700}
+  /* Tablas con días alineados entre cuadros: anchos fijos por <colgroup>. */
+  .alin-dias{table-layout:fixed;min-width:0!important}
+  .alin-dias th.num,.alin-dias td.num,.alin-dias .mx-fix,.alin-dias .cotejo-col-licor,.alin-dias .cotejo-corner{min-width:0;max-width:none}
+  .alin-dias .mx-fix,.alin-dias .cotejo-col-licor,.alin-dias .cotejo-corner{width:auto}
   /* ── mx-*: sistema de tabla matricial universal ─────────────────────────── */
   .mx-outer{
     overflow:auto;max-height:calc(100vh - 220px);
@@ -831,6 +835,17 @@ function rangoUlt3DiasCompletos(){
   const hoy = fechaEnLima();
   return { desde: fechaMasDias(hoy, -3), hasta: fechaMasDias(hoy, -1) };
 }
+/* Anchos comunes para que los días queden ALINEADOS de un cuadro a otro (Cotejos
+   y Stock de bebidas; Cotejo de licores y Platos vendidos). Todas esas tablas
+   usan una primera columna del mismo ancho y un bloque de día del mismo ancho,
+   repartido entre las subcolumnas de cada una (3 en Cotejos y licores, 2 en
+   Stock, 1 en Platos). Requiere table-layout:fixed (clase .alin-dias). */
+const ALIN = { primera:240, dia:210, fin:130 };
+function alinColgroup(subcols, ndias, conFin){
+  const w = ALIN.dia / subcols;
+  return `<colgroup><col style="width:${ALIN.primera}px">${`<col style="width:${w}px">`.repeat(subcols*ndias)}${conFin?`<col style="width:${ALIN.fin}px">`:''}</colgroup>`;
+}
+const alinAncho = (ndias, conFin) => ALIN.primera + ALIN.dia*ndias + (conFin ? ALIN.fin : 0);
 /* Últimos 3 días calendario terminando HOY (hoy y los dos anteriores).
    Con hoy = 11/12/2026 → 09/12/2026 … 11/12/2026. */
 function rangoUlt3DiasHastaHoy(){
@@ -7172,7 +7187,8 @@ function cotejosCuadroHTML(){
       </div>
       <p class="hint" style="margin-top:0">La semana siempre va de <b>lunes a domingo</b> y el mes es el <b>mes calendario completo</b>: el rango que elijas decide qué períodos entran, pero cada período se calcula entero. <b>Diferencia = Consumo − Ventas</b>. Un guion (—) significa que falta el conteo físico para calcular el consumo; nunca es un cero.${rangoCalc}</p>
       ${!periodos.length ? `<p class="empty">Selecciona un rango de fechas válido.</p>`
-        : `<div class="mx-outer"><table class="mx-table">
+        : `<div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(periodos.length,false)}px">
+             ${alinColgroup(3, periodos.length, false)}
              <thead>
                <tr><th class="mx-fix" rowspan="2">Bebida</th>${thPer}</tr>
                <tr>${thSub}</tr>
@@ -15508,11 +15524,10 @@ RENDERERS.alertaInsumos = function(){
    siguiente, que se consulta pero no se muestra como columna.
 
        Consumo acumulado = suma de los consumos diarios del rango
-       Consumo total     = Inventario(fecha inicial) − Inventario(fin + 1 día)
 
-   Las dos coinciden cuando están todos los inventarios intermedios, y cuando
-   no coinciden es justamente porque falta alguno: la diferencia entre ambas
-   columnas es información, no un error que convenga tapar.
+   (La columna «Consumo total» —Inventario(fecha inicial) − Inventario(fin + 1
+   día)— se retiró el 2026-12-11: con todos los inventarios intermedios daba lo
+   mismo que el acumulado.)
 
    Un consumo negativo no se recorta a cero. Significa que al día siguiente
    había más de lo que había hoy, y eso es un ingreso sin registrar o un
@@ -15563,35 +15578,64 @@ function licVentasAsegurar(){
   licVentasCargar(cotejoLicFechaIni, cotejoLicFechaFin)
     .then(()=>{ if(currentPage === 'cotejoLicores') licVentasRepintar(); });
 }
+/* Texto del buscador «Buscar plato». Vive aquí (no en el DOM) para que sobreviva
+   a los repintados de la página. */
+let licVentasFiltro = '';
+// Sin tildes ni mayúsculas, para que «pina» encuentre «PIÑA» y «mojito» a «MOJITO».
+const licNorm = t => String(t ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+/* Repinta SOLO el resultado (la tabla). La cabecera y el campo «Buscar plato»
+   nunca se reconstruyen: si se rehicieran, el <input> perdería el foco tras
+   cada letra, que es el fallo que ya tuvo «Buscar bebida». */
 function licVentasRepintar(){
-  const cont = document.getElementById('licVentasCuadro');
+  const cont = document.getElementById('licVentasResultado');
   if(!cont) return;
-  cont.innerHTML = licVentasHTML();
-  const b = document.getElementById('licVentasReintentar');
-  if(b) b.onclick = ()=>{ licVentas.fallido = null; licVentasAsegurar(); licVentasRepintar(); };
+  cont.innerHTML = licVentasResultadoHTML();
+  licVentasBind();
 }
+function licVentasBind(){
+  const inp = document.getElementById('licVentasBusca');
+  if(inp) inp.oninput = ()=>{ licVentasFiltro = inp.value; licVentasRepintar(); };
+  const lim = document.getElementById('licVentasLimpiar');
+  if(lim) lim.onclick = ()=>{ licVentasFiltro = ''; if(inp){ inp.value = ''; inp.focus(); } licVentasRepintar(); };
+  const rei = document.getElementById('licVentasReintentar');
+  if(rei) rei.onclick = ()=>{ licVentas.fallido = null; licVentasAsegurar(); licVentasRepintar(); };
+}
+// Armazón del cuadro: cabecera + buscador (fijos) y el contenedor del resultado.
 function licVentasHTML(){
+  return `<div class="card" style="padding:0;overflow:hidden">
+    <div style="padding:14px 16px 6px">
+      <h2 style="margin:0 0 4px">🍹 Platos vendidos · HAPPY HOUR y TRAGOS</h2>
+      <p class="hint" style="margin:0 0 10px">Unidades vendidas por día (IDBI) de los platos de estos dos grupos, en el mismo rango de fechas de arriba.
+      Un TRAGO y su HAPPY HOUR comparten producto, así que muestran el mismo número. El día de hoy puede estar incompleto mientras el turno siga abierto.</p>
+      <div class="toolbar" style="margin-bottom:6px">
+        <div class="field"><label>Buscar plato</label><input id="licVentasBusca" value="${plEsc(licVentasFiltro)}" placeholder="Nombre…" autocomplete="off"></div>
+        <button class="btn btn-ghost btn-sm" id="licVentasLimpiar" title="Quita el texto de búsqueda">Limpiar</button>
+      </div>
+    </div>
+    <div id="licVentasResultado">${licVentasResultadoHTML()}</div>
+  </div>`;
+}
+function licVentasResultadoHTML(){
   const clave = cotejoLicFechaIni+'|'+cotejoLicFechaFin;
   const fechas = rangoFechas(cotejoLicFechaIni, cotejoLicFechaFin);
-  const cabecera = `<h2 style="margin:0 0 4px">🍹 Platos vendidos · HAPPY HOUR y TRAGOS</h2>
-    <p class="hint" style="margin:0 0 10px">Unidades vendidas por día (IDBI) de los platos de estos dos grupos, en el mismo rango de fechas de arriba.
-    Un TRAGO y su HAPPY HOUR comparten producto, así que muestran el mismo número. El día de hoy puede estar incompleto mientras el turno siga abierto.</p>`;
-  const tarjeta = cuerpo => `<div class="card">${cabecera}${cuerpo}</div>`;
+  const aviso = html => `<div style="padding:4px 16px 16px">${html}</div>`;
   if(!leyendoDeLaBase())
-    return tarjeta(`<div class="empty">Este cuadro lee las ventas de la base de datos y no está disponible en el modo anterior (Google Sheets).</div>`);
+    return aviso(`<div class="empty">Este cuadro lee las ventas de la base de datos y no está disponible en el modo anterior (Google Sheets).</div>`);
   if(licVentas.error && licVentas.fallido === clave)
-    return tarjeta(`<p style="color:var(--red);margin:0 0 10px">No se pudieron leer las ventas: ${plEsc(licVentas.error)}</p>
+    return aviso(`<p style="color:var(--red);margin:0 0 10px">No se pudieron leer las ventas: ${plEsc(licVentas.error)}</p>
       <button class="btn btn-primary btn-sm" id="licVentasReintentar">🔄 Reintentar</button>`);
   if(!licVentas.platos || licVentas.rango !== clave)
-    return tarjeta(`<div class="hint">Leyendo las ventas…</div>`);
-  if(!fechas.length) return tarjeta(`<div class="empty">Selecciona un rango de fechas válido.</div>`);
+    return aviso(`<div class="hint">Leyendo las ventas…</div>`);
+  if(!fechas.length) return aviso(`<div class="empty">Selecciona un rango de fechas válido.</div>`);
 
+  const filtro = licNorm(licVentasFiltro);
   const num = v => Number(v).toLocaleString('es-PE', { maximumFractionDigits:2 });
   const celda = v => `<td class="num" ${v===0?'style="color:var(--c-muted)"':''}>${num(v)}</td>`;
   const hdr = fechas.map(f=>`<th class="num" style="background:#f8f5ff;white-space:nowrap;border-left:2px solid #c4b5fd">
       <div style="font-weight:700;font-size:11px">${fmtFechaCorta(f)}</div>
       <div style="font-weight:400;font-size:10px;color:var(--c-muted)">${DIAS[diaSemana(f)].slice(0,3)}</div></th>`).join('');
-  let cuerpo = '', hayFilas = false;
+  let cuerpo = '', hayFilas = false, haySinFiltrar = false;
   for(const g of LIC_VENTAS_GRUPOS){
     const filas = [];
     for(const pl of licVentas.platos){
@@ -15600,6 +15644,8 @@ function licVentasHTML(){
       const vals = fechas.map(f => (licVentas.ventas[f] || {})[k] || 0);
       const total = vals.reduce((a,b)=>a+b, 0);
       if(pl.activo === false && total === 0) continue;   // un plato desactivado solo sale si vendió
+      haySinFiltrar = true;
+      if(filtro && !licNorm(pl.plato).includes(filtro)) continue;
       filas.push({ pl, vals, total });
     }
     if(!filas.length) continue;
@@ -15608,15 +15654,19 @@ function licVentasHTML(){
     cuerpo += `<tr style="background:var(--bg2)"><td class="mx-fix" colspan="${fechas.length+2}"><b>${plEsc(g)}</b></td></tr>`
       + filas.map(r=>`<tr><td class="mx-fix">${plEsc(r.pl.plato)}${r.pl.activo===false?' <span class="badge b-late" title="Plato desactivado, pero vendió en este rango">inactivo</span>':''}</td>
           ${r.vals.map(celda).join('')}<td class="num" style="font-weight:700;border-left:2px solid #c4b5fd">${num(r.total)}</td></tr>`).join('')
-      + `<tr style="font-weight:700"><td class="mx-fix">Total ${plEsc(g)}</td>${subt.map(v=>`<td class="num">${num(v)}</td>`).join('')}
+      + `<tr style="font-weight:700"><td class="mx-fix">Total ${plEsc(g)}${filtro?' (filtrado)':''}</td>${subt.map(v=>`<td class="num">${num(v)}</td>`).join('')}
           <td class="num" style="border-left:2px solid #c4b5fd">${num(subt.reduce((a,b)=>a+b,0))}</td></tr>`;
   }
-  if(!hayFilas) return tarjeta(`<div class="empty">No hay platos de los grupos ${LIC_VENTAS_GRUPOS.join(' y ')} en el catálogo de Platos.</div>`);
+  if(!hayFilas)
+    return aviso(haySinFiltrar
+      ? `<div class="empty">Ningún plato coincide con «${plEsc(licVentasFiltro.trim())}».</div>`
+      : `<div class="empty">No hay platos de los grupos ${LIC_VENTAS_GRUPOS.join(' y ')} en el catálogo de Platos.</div>`);
   const horaLect = new Date(licVentas.t).toLocaleTimeString('es-PE', { hour:'2-digit', minute:'2-digit' });
-  return tarjeta(`<div class="mx-outer"><table class="mx-table">
+  return `<div class="mx-outer" style="border-radius:0"><table class="mx-table alin-dias" style="width:${alinAncho(fechas.length,true)}px">
+      ${alinColgroup(1, fechas.length, true)}
       <thead><tr><th class="mx-fix">Plato</th>${hdr}<th class="num" style="border-left:2px solid #c4b5fd">Total</th></tr></thead>
       <tbody>${cuerpo}</tbody></table></div>
-      <p class="hint" style="margin:8px 0 0">Leído al ${horaLect}; se actualiza solo cada vez que entras o cambias el rango.</p>`);
+      <p class="hint" style="padding:8px 14px;margin:0;border-top:1px solid var(--c-line)">Leído al ${horaLect}; se actualiza solo cada vez que entras o cambias el rango.</p>`;
 }
 
 RENDERERS.cotejoLicores = function(){
@@ -15655,11 +15705,7 @@ RENDERERS.cotejoLicores = function(){
     const acumulado  = hayConsumo ? dias.reduce((s,d)=> d.consumo!==null ? s+d.consumo : s, 0) : null;
     const tieneAcum  = dias.some(d=>d.tieneInv);
 
-    // Consumo total = Inventario(fecha inicial) − Inventario(día siguiente al final)
-    const invIni = invs.length ? invs[0] : null;
-    const consumoTotal = (invIni!==null && invRef!==null) ? invIni - invRef : null;
-
-    return { lic, dias, acumulado, tieneAcum, consumoTotal, invIni, invRef };
+    return { lic, dias, acumulado, tieneAcum, invRef };
   });
 
   /* ¿Falta el inventario del día de referencia? Entonces el consumo del
@@ -15676,8 +15722,6 @@ RENDERERS.cotejoLicores = function(){
     hayConsumo: filasDatos.some(f=>f.dias[fi].consumo!==null),
   }));
   const totAcum = filasDatos.reduce((s,f)=> f.acumulado!==null ? s+f.acumulado : s, 0);
-  const totConsumoTotal = filasDatos.reduce((s,f)=> f.consumoTotal!==null ? s+f.consumoTotal : s, 0);
-  const hayAlgunConsumoTotal = filasDatos.some(f=>f.consumoTotal!==null);
   const licoresEvalFmt = licoresConDatos.length;
 
   // Encabezados: 3 columnas por fecha + Consumo acumulado + Consumo Total
@@ -15699,7 +15743,6 @@ RENDERERS.cotejoLicores = function(){
 
   // Estilos de encabezados sticky con colores explícitos (no dependen de herencia)
   const acumHdrStyle = `background:#4c1d95;color:#e9d5ff;border-left:3px solid #4c1d95;min-width:90px;padding:4px 6px;font-size:10px;font-weight:700;white-space:normal;word-break:break-word;text-align:center;vertical-align:middle`;
-  const totHdrStyle  = `background:#1e1b4b;color:#c7d2fe;border-left:3px solid #1e1b4b;min-width:100px;padding:4px 6px;font-size:10px;font-weight:700;white-space:normal;word-break:break-word;text-align:center;vertical-align:middle`;
 
   // Filas de datos
   const filasHTML = filasDatos.length ? filasDatos.map(f=>{
@@ -15714,14 +15757,11 @@ RENDERERS.cotejoLicores = function(){
     const acumCell = f.acumulado!==null
       ? `<td class="num" style="font-weight:700;border-left:3px solid #4c1d95;color:${f.acumulado>0?'#059669':f.acumulado<0?'#dc2626':'inherit'}">${f.acumulado.toFixed(1)} oz</td>`
       : `<td class="num" style="border-left:3px solid #4c1d95">&#8212;</td>`;
-    const totalCell = f.consumoTotal!==null
-      ? `<td class="num" style="font-weight:700;border-left:3px solid #1e1b4b;color:${f.consumoTotal>0?'#059669':f.consumoTotal<0?'#dc2626':'inherit'}">${f.consumoTotal.toFixed(1)} oz</td>`
-      : `<td class="num" style="border-left:3px solid #1e1b4b;color:var(--c-muted)">&#8212;</td>`;
     const sinDatos = !f.tieneAcum;
     const cls = sinDatos ? 'row-vac' : '';
     const bg  = sinDatos ? '#f5f3ff' : '#fff';
-    return `<tr class="${cls}"><td class="cotejo-col-licor" style="background:${bg}">${f.lic.nombre}</td>${celdas}${acumCell}${totalCell}</tr>`;
-  }).join('') : `<tr><td colspan="${3*fechas.length+3}" class="empty">No hay licores registrados.</td></tr>`;
+    return `<tr class="${cls}"><td class="cotejo-col-licor" style="background:${bg}">${f.lic.nombre}</td>${celdas}${acumCell}</tr>`;
+  }).join('') : `<tr><td colspan="${3*fechas.length+2}" class="empty">No hay licores registrados.</td></tr>`;
 
   /* Fila Total. El inventario del día ocupa las dos columnas de Bot. y Oz
      totalizado en onzas, porque sumar botellas de capacidades distintas no
@@ -15753,13 +15793,13 @@ RENDERERS.cotejoLicores = function(){
         <div class="item total"><div class="l">Consumo acumulado total</div><div class="v">${totAcum.toFixed(1)} oz</div></div>
       </div>
       <div class="cotejo-outer">
-        <table class="cotejo-table">
+        <table class="cotejo-table alin-dias" style="width:${alinAncho(fechas.length,true)}px">
+          ${alinColgroup(3, fechas.length, true)}
           <thead>
             <tr>
               <th class="cotejo-corner" rowspan="2">Licor</th>
               ${hdrFechas}
               <th rowspan="2" style="${acumHdrStyle}">Consumo<br>acumulado</th>
-              <th rowspan="2" style="${totHdrStyle}">Consumo total<br><span style="font-weight:400;font-size:9px;opacity:.85">(Inv. ${fmtFechaCorta(cotejoLicFechaIni)} &#8722; Inv. ${fmtFechaCorta(fechaRef)})</span></th>
             </tr>
             <tr>${hdrSub}</tr>
           </thead>
@@ -15768,15 +15808,13 @@ RENDERERS.cotejoLicores = function(){
             <td class="cotejo-col-licor" style="font-weight:700;font-size:11px">Total</td>
             ${totCeldas}
             <td class="num" style="font-weight:700;border-left:3px solid #4c1d95;color:#4c1d95">${totAcum.toFixed(1)} oz</td>
-            <td class="num" style="font-weight:700;border-left:3px solid #1e1b4b;color:#1e1b4b">${hayAlgunConsumoTotal ? totConsumoTotal.toFixed(1)+' oz' : '&#8212;'}</td>
           </tr></tfoot>` : ''}
         </table>
       </div>
       <p class="hint" style="padding:8px 14px;margin:0;border-top:1px solid var(--c-line)">
         <b>Inventario = (Botellas &#215; Oz por botella) + Onzas</b> &#183;
         <b>Consumo del d&#237;a D = Inventario(D) &#8722; Inventario(D+1)</b> &#183;
-        <b>Consumo acumulado = suma de los consumos diarios</b> &#183;
-        <b>Consumo total = Inventario(${fmtFechaCorta(cotejoLicFechaIni)}) &#8722; Inventario(${fmtFechaCorta(fechaRef)})</b>.
+        <b>Consumo acumulado = suma de los consumos diarios</b>.
         Un consumo negativo significa que al d&#237;a siguiente hab&#237;a m&#225;s: ingreso sin registrar o conteo por revisar.
         Gui&#243;n (&#8212;): falta el inventario de alguno de los dos d&#237;as, y no se asume cero.
         Filas en gris: sin inventario en ninguna fecha del per&#237;odo.
@@ -15784,7 +15822,7 @@ RENDERERS.cotejoLicores = function(){
     </div>
     <div id="licVentasCuadro">${licVentasHTML()}</div>`;
   licVentasAsegurar();
-  { const b = document.getElementById('licVentasReintentar'); if(b) b.onclick = ()=>{ licVentas.fallido = null; licVentasAsegurar(); licVentasRepintar(); }; }
+  licVentasBind();
 
   ['cotLicIniF','cotLicFinF'].forEach(id=>{
     document.getElementById(id).onchange=()=>{
@@ -16442,7 +16480,8 @@ function consBebTablaHTML(){
   return `<h2>Historial (${d.fechas.length} día${d.fechas.length===1?'':'s'}, ${d.bebidas.length} bebida${d.bebidas.length===1?'':'s'})</h2>`+
     ((!d.hayDatos && d.bebidas.length) ? `<div class="empty">No hay registros de stock en el rango seleccionado.</div>` :
      !d.bebidas.length ? `<div class="empty">No hay bebidas que coincidan con los filtros.</div>` : `
-    <div class="mx-outer"><table class="mx-table">
+    <div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(d.fechas.length,false)}px">
+      ${alinColgroup(2, d.fechas.length, false)}
       <thead>
         <tr><th class="mx-fix" rowspan="2">Bebida</th>${d.theadFechas}</tr>
         <tr>${d.theadSub}</tr>
