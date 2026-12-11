@@ -11,6 +11,7 @@ visibles para cualquiera. Este módulo no imprime datos del negocio ni sube
 las imágenes como "artifacts": solo mensajes genéricos.
 """
 import os
+import time
 from contextlib import contextmanager
 
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
@@ -69,14 +70,26 @@ def sesion_app(correo, clave):
             # La app lee de la base solo si este navegador lo declara.
             contexto.add_init_script(
                 "try{localStorage.setItem('wb_fuente','base')}catch(e){}")
-            page = contexto.new_page()
-            # Mensajes de error de la consola: solo para explicar un fallo en el
-            # correo (nunca se imprimen en el log, que es público).
-            page.__errores_consola = []
-            page.on("console", lambda m: page.__errores_consola.append(m.text[:300])
-                    if m.type == "error" else None)
-            page.on("pageerror", lambda e: page.__errores_consola.append(str(e)[:300]))
-            _entrar(page, correo, clave)
+            # La base a veces corta la primera lectura grande por tiempo
+            # («statement timeout», en frío); el segundo intento ya la
+            # encuentra caliente. Se reintenta con una página nueva.
+            for intento in range(1, 4):
+                page = contexto.new_page()
+                # Mensajes de error de la consola: solo para explicar un fallo
+                # en el correo (nunca se imprimen en el log, que es público).
+                page.__errores_consola = []
+                page.on("console", lambda m, p=page: p.__errores_consola.append(m.text[:300])
+                        if m.type == "error" else None)
+                page.on("pageerror", lambda e, p=page: p.__errores_consola.append(str(e)[:300]))
+                try:
+                    _entrar(page, correo, clave)
+                    break
+                except ErrorCaptura as e:
+                    if intento == 3 or "timeout" not in str(e).lower():
+                        raise
+                    print(f"AVISO  intento {intento} falló por tiempo; se reintenta", flush=True)
+                    page.close()
+                    time.sleep(20)
             yield page
         finally:
             navegador.close()
