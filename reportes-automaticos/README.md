@@ -152,4 +152,4 @@ select cron.schedule('reportes-cotejos', '7 19 * * *',
 
 3. Prueba: `select automatizacion.disparar_reporte('reportes-manana.yml');` → en la pestaña
    Actions debe aparecer una corrida nueva (evento *workflow_dispatch*).
-4. Cuando funcione, se quitan las líneas `schedule:` de los dos flujos para que no corran dos veces.
+4. Las líneas `schedule:` de los dos flujos ya se quitaron: el único disparador es Supabase.

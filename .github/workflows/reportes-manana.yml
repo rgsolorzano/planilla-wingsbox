@@ -1,10 +1,6 @@
 name: Reportes de la mañana (7:00 a. m.)
 
 on:
-  schedule:
-    # GitHub usa UTC. Lima es UTC-5 todo el año: 07:07 hora de Lima.
-    # Se evita el minuto 0 porque GitHub retrasa más los flujos de la hora en punto.
-    - cron: "7 12 * * *"
   workflow_dispatch:
     inputs:
       solo_correo:
