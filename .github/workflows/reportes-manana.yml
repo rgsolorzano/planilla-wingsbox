@@ -1,0 +1,56 @@
+name: Reportes de la mañana (7:00 a. m.)
+
+on:
+  schedule:
+    # GitHub usa UTC. Lima es UTC-5 todo el año: 07:07 hora de Lima.
+    # Se evita el minuto 0 porque GitHub retrasa más los flujos de la hora en punto.
+    - cron: "7 12 * * *"
+  workflow_dispatch:
+    inputs:
+      solo_correo:
+        description: "Prueba: enviar solo el correo (sin WhatsApp)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reportes-manana
+  cancel-in-progress: false
+
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: reportes-automaticos/requirements.txt
+
+      - name: Instalar dependencias y navegador
+        run: |
+          pip install -r reportes-automaticos/requirements.txt
+          python -m playwright install --with-deps chromium
+
+      # IMPORTANTE: este repositorio es público. No se suben imágenes como
+      # artifacts y el script no imprime datos del negocio.
+      - name: Generar y enviar
+        working-directory: reportes-automaticos
+        env:
+          REPORT_EMAIL: ${{ secrets.REPORT_EMAIL }}
+          REPORT_PASSWORD: ${{ secrets.REPORT_PASSWORD }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          WA_TOKEN: ${{ secrets.WA_TOKEN }}
+          WA_PHONE_ID: ${{ secrets.WA_PHONE_ID }}
+          WA_TO: ${{ secrets.WA_TO }}
+          WA_TEMPLATE: ${{ vars.WA_TEMPLATE }}
+          WA_LANG: ${{ vars.WA_LANG }}
+          SOLO_CORREO: ${{ inputs.solo_correo }}
+        run: python ejecutar.py manana
