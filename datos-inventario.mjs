@@ -28,7 +28,7 @@
 /* La versión de ESTE archivo. El arranque la coteja con la del index y avisa
    si no coinciden: una subida a medias deja un .mjs viejo en caché sirviendo
    código que ya se arregló, y eso costó una tarde de dar vueltas. */
-export const VERSION = '2026-12-10.2';
+export const VERSION = '2026-12-15.1';
 
 const t = x => (x === null || x === undefined) ? '' : x;
 const n0 = x => (x === null || x === undefined || x === '') ? 0 : Number(x);
@@ -97,7 +97,7 @@ export function crearLectorInventario(consultar){
 
     const _p_articulos = consultar('articulos', {
       select: 'id, version, id_externo, categoria, subcategoria, nombre, unidad, tamano_ml, ' +
-              'oz_por_botella, stock_minimo, botellas_vacias, unidades, activo, eliminado, orden',
+              'oz_por_botella, peso_botella, stock_minimo, botellas_vacias, unidades, activo, eliminado, orden',
       order: 'nombre',
     });
     const _p_conteos = consultar('conteos', CONTEOS);
@@ -202,9 +202,9 @@ export function crearLectorInventario(consultar){
       && (cat === 'bebidas' || a.activo));
     const fila = (hoja, a) => (meta[hoja] || (meta[hoja] = [])).push({ id: a.id, version: a.version });
 
-    hojas.Licores = [['id','nombre','tamanoMl','ozPorBotella']];
+    hojas.Licores = [['id','nombre','tamanoMl','ozPorBotella','pesoBotella']];
     for(const a of de('licores')){
-      hojas.Licores.push([a.id_externo, a.nombre, n0(a.tamano_ml), n0(a.oz_por_botella)]);
+      hojas.Licores.push([a.id_externo, a.nombre, n0(a.tamano_ml), n0(a.oz_por_botella), n0(a.peso_botella)]);
       fila('Licores', a);
     }
 

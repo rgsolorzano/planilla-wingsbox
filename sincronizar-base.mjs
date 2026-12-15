@@ -36,7 +36,7 @@
    de calcular la clave de la app. Así se prueba en Node contra la base real.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-export const VERSION = '2026-12-10.2';
+export const VERSION = '2026-12-15.1';
 
 /* ── Normalización: la MISMA que usa el comparador ───────────────────────── */
 const canonico = x => Array.isArray(x) ? x.map(canonico)
@@ -111,7 +111,7 @@ const catalogo = (categoria, columnas) => ({
 });
 
 export const HOJAS = {
-  Licores:         catalogo('licores', o => ({ p_tamano_ml: num(o.tamanoMl), p_oz_botella: num(o.ozPorBotella) })),
+  Licores:         catalogo('licores', o => ({ p_tamano_ml: num(o.tamanoMl), p_oz_botella: num(o.ozPorBotella), p_peso_botella: num(o.pesoBotella) })),
   BebidasCat:      catalogo('bebidas', o => ({ p_subcategoria: o.categoria || null, p_activo: sino(o.activo),
                                               p_stock_minimo: num(o.stockMinimo),
                                               p_botellas_vacias: num(o.nroBotellasVacias) })),

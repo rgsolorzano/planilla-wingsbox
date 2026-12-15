@@ -14909,7 +14909,7 @@ function exportarExcelSimple(nombreHoja, datos, nombreArchivo){
 /* ================================================================
    MÓDULO 11C: CONTROL DE INVENTARIO DE LICORES
    ----------------------------------------------------------------
-   Licor:    { id, nombre, tamanoMl, ozPorBotella }
+   Licor:    { id, nombre, tamanoMl, ozPorBotella, pesoBotella }
    InvBebidas:{ id, bebidaId, fecha, momento('Entrada'|'Salida'), onzas, botellas }
    Unicidad: un único registro por (licorId, fecha, momento).
    ================================================================ */
@@ -14922,12 +14922,23 @@ const LICORES_INICIALES = [
 ];
 function seedLicores(force){
   if(!force && localStorage.getItem(K.seedLicores)) return;
-  S.licores = LICORES_INICIALES.map(([nombre,tamanoMl,ozPorBotella])=>({ id:uid(), nombre, tamanoMl, ozPorBotella }));
+  S.licores = LICORES_INICIALES.map(([nombre,tamanoMl,ozPorBotella])=>({ id:uid(), nombre, tamanoMl, ozPorBotella, pesoBotella:0 }));
   save(K.licores, S.licores);
   localStorage.setItem(K.seedLicores,'1');
 }
 function nombreLicor(id){ const b=S.licores.find(x=>x.id===id); return b?b.nombre:'(licor eliminado)'; }
 function ozPorBotella(id){ const b=S.licores.find(x=>x.id===id); return b?b.ozPorBotella:0; }
+/* Peso de botella (en oz, por defecto 0): lo que pesa el envase vacío. Las onzas
+   que se miden en la botella abierta lo incluyen, así que se restan:
+       Oz sin botella = Oz medido − Peso de botella
+   Con Oz = 0 no hay botella abierta que pesar: queda 0 (no se resta, o un
+   licor con solo botellas cerradas saldría con onzas negativas). Un Oz medido
+   menor que el peso SÍ sale negativo, sin recortar: es un dato por revisar. */
+function pesoBotella(id){ const b=S.licores.find(x=>x.id===id); return b ? (Number(b.pesoBotella)||0) : 0; }
+function ozSinBotella(id, ozs){
+  const oz = Number(ozs)||0;
+  return oz === 0 ? 0 : oz - pesoBotella(id);
+}
 /* ─── Inventario físico diario de licores ─────────────────────────────────
    Desde el 16/11/2026 el inventario de licores se toma UNA vez al día y el
    consumo se deduce comparando dos días seguidos. Ya no se registran entradas
@@ -14969,7 +14980,8 @@ function invFisicoLicor(licorId, registro){
   const ozs  = Number(registro.entradaOzs)||0;
   const sal  = (Number(registro.salidaBots)||0) + (Number(registro.salidaOzs)||0);
   if(bots===0 && ozs===0 && sal!==0) return null;
-  return (bots * ozPorBotella(licorId)) + ozs;
+  // Inventario = (Botellas × Oz por botella) + Oz sin botella
+  return (bots * ozPorBotella(licorId)) + ozSinBotella(licorId, ozs);
 }
 // Migración automática del formato anterior ({ momento, onzas, botellas }) al nuevo
 // ({ entradaOzs, entradaBots, salidaOzs, salidaBots }), fusionando los pares de registros
@@ -15007,6 +15019,7 @@ RENDERERS.licores = function(){
         <div class="field"><label>Nombre *</label><input id="licNombre" placeholder="Ej: VODKA SMIRNOFF"></div>
         <div class="field"><label>Tamaño botella (ml) *</label><input type="number" id="licTamano" min="0" step="1" placeholder="750"></div>
         <div class="field"><label>Oz por botella *</label><input type="number" id="licOz" min="0" step="0.01" placeholder="25.4"></div>
+        <div class="field"><label>Peso de botella (oz)</label><input type="number" id="licPeso" min="0" step="0.01" placeholder="0" title="Lo que pesa la botella vacía, en onzas. Se resta del Oz medido en el inventario. 0 = no se resta nada."></div>
       </div>
       <div class="actions">
         <button class="btn btn-primary" id="licSave">Guardar</button>
@@ -15016,36 +15029,39 @@ RENDERERS.licores = function(){
     <div class="card">
       <h2>Catálogo de licores (${S.licores.length})</h2>
       <div class="table-wrap"><table>
-        <thead><tr><th>Licor</th><th class="num">Tamaño (ml)</th><th class="num">Oz por botella</th><th>Acciones</th></tr></thead>
+        <thead><tr><th>Licor</th><th class="num">Tamaño (ml)</th><th class="num">Oz por botella</th><th class="num">Peso de botella (oz)</th><th>Acciones</th></tr></thead>
         <tbody>${S.licores.length? [...S.licores].sort((a,b)=>a.nombre.localeCompare(b.nombre)).map(b=>`
-          <tr><td>${b.nombre}</td><td class="num">${b.tamanoMl}</td><td class="num">${b.ozPorBotella}</td>
+          <tr><td>${b.nombre}</td><td class="num">${b.tamanoMl}</td><td class="num">${b.ozPorBotella}</td><td class="num">${Number(b.pesoBotella)||0}</td>
             <td><button class="btn-icon" onclick="licorEdit('${b.id}')">✏️ Editar</button>
                 <button class="btn-icon del" onclick="licorDel('${b.id}')">🗑️ Eliminar</button></td></tr>
-        `).join('') : `<tr><td colspan="4" class="empty">No hay licores. Crea la primera arriba.</td></tr>`}</tbody>
+        `).join('') : `<tr><td colspan="5" class="empty">No hay licores. Crea la primera arriba.</td></tr>`}</tbody>
       </table></div>
     </div>`;
   document.getElementById('licSave').onclick = licorSave;
   document.getElementById('licClear').onclick = ()=>{ editLicorId=null; RENDERERS.licores(); };
   if(editLicorId){
     const b = S.licores.find(x=>x.id===editLicorId);
-    if(b){ document.getElementById('licFormTitle').textContent='Editar licor'; document.getElementById('licNombre').value=b.nombre; document.getElementById('licTamano').value=b.tamanoMl; document.getElementById('licOz').value=b.ozPorBotella; }
+    if(b){ document.getElementById('licFormTitle').textContent='Editar licor'; document.getElementById('licNombre').value=b.nombre; document.getElementById('licTamano').value=b.tamanoMl; document.getElementById('licOz').value=b.ozPorBotella; document.getElementById('licPeso').value=Number(b.pesoBotella)||0; }
   }
 };
 function licorSave(){
   const nombre=document.getElementById('licNombre').value.trim();
   const tamanoMl=parseFloat(document.getElementById('licTamano').value);
   const ozPorBotella=parseFloat(document.getElementById('licOz').value);
+  const pesoTxt=document.getElementById('licPeso').value.trim();
+  const pesoBotella = pesoTxt==='' ? 0 : parseFloat(pesoTxt);     // vacío = 0
   let ok=true;
   [['licNombre',nombre],].forEach(([id,v])=>{ const f=document.getElementById(id); f.classList.toggle('invalid',!v); if(!v) ok=false; });
   if(isNaN(tamanoMl)||tamanoMl<0){ document.getElementById('licTamano').classList.add('invalid'); ok=false; }
   if(isNaN(ozPorBotella)||ozPorBotella<0){ document.getElementById('licOz').classList.add('invalid'); ok=false; }
+  if(isNaN(pesoBotella)||pesoBotella<0){ document.getElementById('licPeso').classList.add('invalid'); ok=false; }
   if(!ok){ toast('Completa todos los campos correctamente','error'); return; }
   if(editLicorId){
     const b=S.licores.find(x=>x.id===editLicorId);
-    Object.assign(b,{nombre,tamanoMl,ozPorBotella});
+    Object.assign(b,{nombre,tamanoMl,ozPorBotella,pesoBotella});
     editLicorId=null; toast('Licor actualizado','success');
   }else{
-    S.licores.push({id:uid(),nombre,tamanoMl,ozPorBotella});
+    S.licores.push({id:uid(),nombre,tamanoMl,ozPorBotella,pesoBotella});
     toast('Licor creado','success');
   }
   save(K.licores,S.licores);
@@ -15199,7 +15215,9 @@ function invLicoresExportar(){
     const r=getInvLicor(b.id,invLicoresFecha);
     const inv=invFisicoLicor(b.id,r);
     return { fecha:invLicoresFecha, licor:b.nombre, tamanoMl:b.tamanoMl, ozPorBotella:b.ozPorBotella,
+             pesoBotella:Number(b.pesoBotella)||0,
              botellas:r?r.entradaBots:'', onzas:r?r.entradaOzs:'',
+             oz_sin_botella: r ? Number(ozSinBotella(b.id, r.entradaOzs).toFixed(2)) : '',
              inventario_oz: inv!==null ? Number(inv.toFixed(2)) : '' };
   });
   exportarExcelSimple('InvLicores',datos,`inv_licores_${invLicoresFecha}_${excelTimestamp()}.xlsx`);
@@ -15758,11 +15776,11 @@ RENDERERS.cotejoLicores = function(){
       // la fecha de referencia cuando este es el último día del rango.
       const invSig = (i+1 < invs.length) ? invs[i+1] : invRef;
       const consumo = (inv!==null && invSig!==null) ? inv - invSig : null;
-      /* Botellas y onzas tal como se registraron, sin convertir. Solo para
-         mostrar; el consumo se calcula con el total en onzas. */
+      /* Botellas tal como se registraron y onzas SIN BOTELLA (Oz medido − Peso
+         de botella). Solo para mostrar; el consumo se calcula con el total. */
       return { inv, consumo, tieneInv: inv!==null,
                bot: r ? (r.entradaBots||0) : null,
-               oz:  r ? (r.entradaOzs||0)  : null };
+               oz:  r ? ozSinBotella(lic.id, r.entradaOzs) : null };
     });
 
     // Consumo acumulado = suma de los consumos diarios, con su signo. Los días
@@ -15803,7 +15821,7 @@ RENDERERS.cotejoLicores = function(){
   const subEst = (extra='')=>`font-size:10px;font-weight:600;white-space:nowrap;background:#f5f3ff;color:#6d28d9;${extra}`;
   const hdrSub = fechas.map(()=>
     `<th class="num" style="${subEst('border-left:2px solid #c4b5fd')}" title="Inventario físico: botellas contadas">Bot.</th>` +
-    `<th class="num" style="${subEst()}" title="Inventario físico: onzas sueltas contadas">Oz</th>` +
+    `<th class="num" style="${subEst()}" title="Onzas sueltas sin el peso de la botella: Oz medido − Peso de botella">Oz</th>` +
     `<th class="num" style="font-size:10px;font-weight:600;color:#7c3aed;white-space:nowrap;background:#f5f3ff;border-left:1px solid #ddd6fe" title="Consumo del día: inventario de este día menos el del día siguiente">Consumo<br>oz</th>`
   ).join('');
 
@@ -15878,7 +15896,8 @@ RENDERERS.cotejoLicores = function(){
         </table>
       </div>
       <p class="hint" style="padding:8px 14px;margin:0;border-top:1px solid var(--c-line)">
-        <b>Inventario = (Botellas &#215; Oz por botella) + Onzas</b> &#183;
+        <b>Oz sin botella = Oz &#8722; Peso de botella</b> &#183;
+        <b>Inventario = (Botellas &#215; Oz por botella) + Oz sin botella</b> &#183;
         <b>Consumo del d&#237;a D = Inventario(D) &#8722; Inventario(D+1)</b> &#183;
         <b>Consumo acumulado = suma de los consumos diarios</b>.
         Un consumo negativo significa que al d&#237;a siguiente hab&#237;a m&#225;s: ingreso sin registrar o conteo por revisar.
@@ -17668,7 +17687,7 @@ function gsSerializeInventario(){
     /* PADRÓN DE MESEROS: solo id y nombre, lo mínimo que necesita el
        formulario de Propinas. No incluye sueldos ni datos personales. */
     Meseros: gsRowsToMatrix(['id','nombre'], meseroPadronExport()),
-    Licores: gsRowsToMatrix(['id','nombre','tamanoMl','ozPorBotella'], S.licores),
+    Licores: gsRowsToMatrix(['id','nombre','tamanoMl','ozPorBotella','pesoBotella'], S.licores),
     InvLicores: gsRowsToMatrix(['id','bebidaId','fecha','entradaOzs','entradaBots','salidaOzs','salidaBots'], S.invLicores),
     BebidasCat: gsRowsToMatrix(['id','categoria','nombre','activo','nroBotellasVacias','stockMinimo'],
       S.bebidasCat.map(b=>({...b, activo:b.activo!==false?1:0,
@@ -19466,7 +19485,7 @@ async function gsLoadFromSheets(domain='planilla', opts={}){
       if(puedeAplicar('Meseros', S.meseros))
         S.meseros = (byName['Meseros']||[]).filter(r=>r && r.id)
           .map(r=>({ id:String(r.id), nombre:String(r.nombre||'').trim() }));
-      S.licores = (byName['Licores']||[]).map(r=>({ id:String(r.id||uid()), nombre:String(r.nombre||'').trim(), tamanoMl:Number(r.tamanoMl)||0, ozPorBotella:Number(r.ozPorBotella)||0 }));
+      S.licores = (byName['Licores']||[]).map(r=>({ id:String(r.id||uid()), nombre:String(r.nombre||'').trim(), tamanoMl:Number(r.tamanoMl)||0, ozPorBotella:Number(r.ozPorBotella)||0, pesoBotella:Number(r.pesoBotella)||0 }));
       if(puedeAplicar('InvLicores', S.invLicores))
       S.invLicores = (byName['InvLicores']||[]).map(r=>{
         // Compatibilidad: si la hoja aún tiene el formato antiguo (con campo 'momento'),
@@ -19723,7 +19742,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-10.2';
+const APP_VERSION = '2026-12-15.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
