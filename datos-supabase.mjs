@@ -21,7 +21,7 @@
 /* La versión de ESTE archivo. El arranque la coteja con la del index y avisa
    si no coinciden: una subida a medias deja un .mjs viejo en caché sirviendo
    código que ya se arregló, y eso costó una tarde de dar vueltas. */
-export const VERSION = '2026-12-10.2';
+export const VERSION = '2026-12-15.1';
 
 /* ── Conversiones, equivalentes a las del exportador en Python ───────────── */
 
@@ -430,12 +430,12 @@ export function crearEscritor(sb){
      false. Sus conteos lo referencian y borrarlo fallaría. */
   async function guardarArticulo({ clave, id = null, categoria = null, nombre,
                                    unidad = null, subcategoria = null, tamanoMl = null,
-                                   ozPorBotella = null, stockMinimo = null,
+                                   ozPorBotella = null, pesoBotella = null, stockMinimo = null,
                                    activo = true, version = null }){
     const { data, error } = await sb.schema('core').rpc('guardar_articulo', {
       p_clave: clave, p_id: id, p_categoria: categoria, p_nombre: nombre,
       p_unidad: unidad, p_subcategoria: subcategoria, p_tamano_ml: tamanoMl,
-      p_oz_botella: ozPorBotella, p_stock_minimo: stockMinimo,
+      p_oz_botella: ozPorBotella, p_peso_botella: pesoBotella, p_stock_minimo: stockMinimo,
       p_activo: activo, p_version: version,
     });
     if(error) return { estado: 'error', mensaje: error.message };
