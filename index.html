@@ -6997,8 +6997,8 @@ let cotVentas = {};
 /* REFRESCOS en Cotejos (2026-12-11): jarras y vasos del grupo REFRESCOS de la
    pantalla Platos, unidos en pocas filas. Se listan DEBAJO de las gaseosas.
    Solo la columna VENTAS se llena (suma de las unidades vendidas en IDBI de los
-   productos de los platos del grupo); CONSUMO INVENTARIO y DIFERENCIA quedan en
-   guion hasta definir su lógica. La unión plato → producto es
+   productos de los platos del grupo); CONSUMO INVENTARIO y DIFERENCIA solo se
+   calculan para las 3 jarras de COT_REF_RECETA (más abajo); el resto, guion. La unión plato → producto es
    core.platos.producto_idbi; si dos platos comparten producto (p. ej. JARRA
    NORMAL y JARRA DE COMBO), ese producto se cuenta UNA sola vez por fila. */
 const COT_REFRESCOS = [
@@ -7012,6 +7012,45 @@ const COT_REFRESCOS = [
 ];
 // Sin tildes, mayúsculas ni espacios: «(1L)» y «(1 L)» son el mismo plato.
 const cotRefClave = t => vpdNormalizar(t).replace(/\s+/g,'');
+/* CONSUMO INVENTARIO de las jarras (2026-12-17). Cada jarra se mide en JARRAS
+   equivalentes a partir de los envases del Stock de bebidas (categoría REFRESCOS):
+   [nombre del envase, jarras por unidad]. Por día:
+       Consumo(D) = Σ factor × ( Stock(D) + Entradas(D) − Salidas(D) − Stock(D+1) )
+   es decir tu fórmula (inventario de ayer − inventario de hoy) más los
+   movimientos de «Registrar movimiento», como ya hacen las gaseosas.
+   Si a algún envase le falta el conteo de D o de D+1 (o no está en el catálogo),
+   ese día no se calcula (guion): la ausencia de conteo nunca es un cero.
+   Las filas que no están aquí (JARRA LIMONADA, JARRA MARACUYÁ y los VASOS)
+   siguen en guion. La fila de chicha se compara solo con las JARRAS vendidas:
+   los vasos salen del mismo inventario y no se suman (decisión del usuario). */
+const COT_REF_RECETA = {
+  'JARRA CAMU CAMU':     [['CAMU CAMU BOTELLA (1L)',5], ['CAMU CAMU BOTELLITA',1]],
+  'JARRA EMOLIENTE':     [['EMOLIENTE BOTELLA (1L)',5], ['EMOLIENTE BOTELLITA',1]],
+  'JARRA CHICHA MORADA': [['CHICHA BOTELLA (1L)',5], ['CHICHA BOTELLA (2L)',10], ['CHICHA PREPARADA (LITROS)',1]],
+};
+function cotRefBebidaId(nombre){
+  const k = cotRefClave(nombre);
+  const b = (S.bebidasCat||[]).find(x => String(x.categoria||'').toUpperCase()==='REFRESCOS' && cotRefClave(x.nombre)===k);
+  return b ? b.id : null;
+}
+// Consumo de una jarra en UN día, en jarras. null si falta algún conteo.
+function cotRefConsumoDia(nombreFila, fecha){
+  const receta = COT_REF_RECETA[nombreFila]; if(!receta) return null;
+  let total = 0;
+  for(const [envase, factor] of receta){
+    const id = cotRefBebidaId(envase); if(!id) return null;
+    const c = consumoDiarioBebida(id, fecha); if(c===null) return null;
+    total += factor * c;
+  }
+  return total;
+}
+// Suma de los días calculables del período; null si ninguno. Máx. 1 decimal.
+function cotRefConsumoPeriodo(nombreFila, fechas){
+  if(!COT_REF_RECETA[nombreFila]) return null;
+  let suma = 0, validos = 0;
+  fechas.forEach(f=>{ const c = cotRefConsumoDia(nombreFila, f); if(c===null) return; suma += c; validos++; });
+  return validos ? Math.round((suma + Number.EPSILON) * 10) / 10 : null;
+}
 // cotRef.ventas[fecha][nombre de fila] = unidades; cotRef.sinPlato = platos de la lista que no están en el catálogo.
 let cotRef = { ventas:{}, sinPlato:[], error:null };
 let cotEstado = { cargando:false, rango:null, error:null, ultima:null, filas:0, unidades:0 };
@@ -7215,7 +7254,9 @@ function cotejosCuadroHTML(){
       + COT_REFRESCOS.map(g=>{
           const celdas = periodos.map(p=>{
             const v = p.fechas.reduce((a,f)=> a + ((cotRef.ventas[f]||{})[g.nombre] || 0), 0);
-            return `<td class="num" style="border-left:2px solid #e9d5ff">${cotRef.error ? guion : v}</td><td class="num">${guion}</td><td class="num">${guion}</td>`;
+            const cons = cotRefConsumoPeriodo(g.nombre, p.fechas);               // null → guion
+            const dif = (cons===null || cotRef.error) ? null : Math.round((v - cons + Number.EPSILON) * 10) / 10;
+            return `<td class="num" style="border-left:2px solid #e9d5ff">${cotRef.error ? guion : v}</td><td class="num">${cons===null ? guion : cons}</td><td class="num">${sgn(dif)}</td>`;
           }).join('');
           return `<tr><td class="mx-fix">${g.nombre}</td>${celdas}</tr>`;
         }).join('');
