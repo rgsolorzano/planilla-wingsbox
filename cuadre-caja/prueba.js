@@ -11,10 +11,12 @@ let r = ctx.cuadreCalcular_(dia10);
 eq('10/12 órdenes (D=25)', r.ordenes, 25);
 eq('10/12 montos F,G,I,J,K,L,O,P', ['F','G','I','J','K','L','O','P'].map(c => r.montos[c] / 100), [116.9, 26.9, 548.9, 0, 90.9, 28.9, 841.5, 0]);
 eq('10/12 sin pendientes', r.pendientes.length, 0);
+eq('10/12 total R = 1654.00', r.total / 100, 1654);
 const dia9 = [].concat(gen('EFECTIVO',2,70.7,'a'), gen('Izipay',4,194.4,'b'), gen('Pedidos Ya',4,174.1,'c'), gen('Tarjeta (Niubiz)',6,949,'d'), gen('Yape',1,68.9,'e'),
   [{ ov:'OV-5970', total:114.7, medios:['Tarjeta (Niubiz)','EFECTIVO'] }, { ov:'OV-5974', total:59.8, medios:['EFECTIVO','Tarjeta (Niubiz)'] }, { ov:'OV-5983', total:50.9, medios:['Plin','Plin'] }]);
 r = ctx.cuadreCalcular_(dia9);
 eq('9/12 órdenes (D=20)', r.ordenes, 20);
+eq('9/12 total R = 1682.50 (incluye las órdenes con 2 medios)', r.total / 100, 1682.5);
 eq('9/12 Plin+Plin se asigna a I completo (194.4+50.9)', r.montos.I / 100, 245.3);
 eq('9/12 dos pendientes (efectivo+tarjeta)', r.pendientes.map(p => p.ov), ['OV-5970', 'OV-5974']);
 eq('9/12 pendiente suma 174.50', r.pendientes.reduce((a, p) => a + p.total, 0).toFixed(2), '174.50');

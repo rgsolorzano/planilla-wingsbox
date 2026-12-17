@@ -5,6 +5,8 @@
  *   D = número de órdenes cerradas del día
  *   F = EFECTIVO · G = Yape · I = Plin + Izipay · J = Rappi · K = Pedidos Ya
  *   L = Justo · O = Tarjeta (Niubiz) · P = Mercado Pago
+ *   R = «Monto total» del Reporte de Ventas (suma de los totales de las órdenes cerradas
+ *       del día, sin propina; no depende del método de pago, así que se llena siempre completo)
  * Los montos son lo COBRADO (sin propina). Los datos salen de la base
  * (core.cuadre_dinero_dia), que ya recibe las ventas de IDPOS.
  *
@@ -13,6 +15,7 @@
  *  - Si el día todavía tiene órdenes abiertas, no escribe nada y avisa.
  *  - No sobrescribe: si D o cualquiera de esas columnas ya tiene un valor distinto
  *    de 0, no toca la fila (tus correcciones a mano quedan intactas) y avisa.
+ *    La columna R se trata aparte: se llena solo si está vacía o en 0.
  *  - Si no existe la fila de la fecha en la columna A, no la crea: avisa
  *    (si el día no tuvo ventas, no avisa).
  *  - Una orden pagada con DOS medios que caen en columnas distintas no se puede
@@ -32,6 +35,7 @@ var CUADRE_ZONA      = 'America/Lima';
 var CUADRE_SB_URL    = 'https://ylarfmswevnkzpqqkklg.supabase.co';
 var CUADRE_SB_KEY    = 'sb_publishable_tO34kGlfOe9z2WE1t_bgYw_iKWmOGBq';   // clave pública (la misma de la app)
 var CUADRE_COL_VENTAS = 'D';
+var CUADRE_COL_TOTAL  = 'R';   // Monto total del Reporte de Ventas
 // Nombre del medio en IDPOS (sin tildes ni mayúsculas) → columna de CAJA.
 var CUADRE_MEDIOS = {
   'EFECTIVO': 'F', 'YAPE': 'G', 'PLIN': 'I', 'IZIPAY': 'I', 'RAPPI': 'J',
@@ -50,10 +54,11 @@ function cuadreFechaMasDias_(f, n) {
 }
 /** ordenes = [{ov, total, medios:[...]}]  →  { ordenes, montos:{col:centimos}, pendientes:[{ov,total,motivo}] } */
 function cuadreCalcular_(ordenes) {
-  var montos = {}, pendientes = [];
+  var montos = {}, pendientes = [], totalCents = 0;
   CUADRE_COLUMNAS_MONTO.forEach(function (c) { montos[c] = 0; });
   (ordenes || []).forEach(function (o) {
     var cents = Math.round(Number(o.total) * 100), cols = {}, desconocidos = [];
+    totalCents += cents;
     (o.medios || []).forEach(function (m) {
       var col = CUADRE_MEDIOS[cuadreNorm_(m)];
       if (col) cols[col] = true; else desconocidos.push(m);
@@ -64,7 +69,7 @@ function cuadreCalcular_(ordenes) {
     else if (lista.length > 1) pendientes.push({ ov: o.ov, total: cents / 100, motivo: 'pagada con ' + (o.medios || []).join(' + ') + ' (no se puede repartir el monto)' });
     else montos[lista[0]] += cents;
   });
-  return { ordenes: (ordenes || []).length, montos: montos, pendientes: pendientes };
+  return { ordenes: (ordenes || []).length, montos: montos, total: totalCents, pendientes: pendientes };
 }
 
 /* ───────── Base de datos ───────── */
@@ -133,7 +138,10 @@ function cuadreProcesarDia_(fecha, escribir) {
   if (!fila) { res.estado = 'sin-fila'; avisos.push(fecha + ': no existe la fila de esa fecha en ' + CUADRE_PESTANA + ' (columna A); no se escribió nada. Hubo ' + calc.ordenes + ' órdenes.'); return res; }
   res.fila = fila;
   var ocupadas = cuadreYaTieneValores_(h, fila);
-  if (ocupadas.length) { res.estado = 'ya-lleno'; avisos.push(fecha + ': la fila ' + fila + ' ya tiene valores en ' + ocupadas.join(', ') + '; no se tocó.'); return res; }
+  var rVacia = cuadreCeldaVacia_(h.sh.getRange(CUADRE_COL_TOTAL + fila).getValue());
+  // R (Monto total) va aparte: se llena si está vacía, aunque el resto de la fila ya tenga valores.
+  if (escribir && rVacia && calc.total > 0) { h.sh.getRange(CUADRE_COL_TOTAL + fila).setValue(calc.total / 100); res.escritoR = true; }
+  if (ocupadas.length) { res.estado = 'ya-lleno'; avisos.push(fecha + ': la fila ' + fila + ' ya tiene valores en ' + ocupadas.join(', ') + '; no se tocó' + (res.escritoR ? ' (salvo la columna R, que estaba vacía y se llenó)' : '') + '.'); return res; }
   if (escribir) {
     h.sh.getRange(CUADRE_COL_VENTAS + fila).setValue(calc.ordenes);
     CUADRE_COLUMNAS_MONTO.forEach(function (c) { if (calc.montos[c] > 0) h.sh.getRange(c + fila).setValue(calc.montos[c] / 100); });
@@ -186,6 +194,8 @@ function compararCuadre() {
       var base = c.montos[col];
       if (hoja !== base) difs.push(col + ' hoja ' + (hoja / 100).toFixed(2) + ' / base ' + (base / 100).toFixed(2));
     });
+    var hojaR = Math.round((Number(h.sh.getRange(CUADRE_COL_TOTAL + fila).getValue()) || 0) * 100);
+    if (hojaR !== c.total) difs.push('R hoja ' + (hojaR / 100).toFixed(2) + ' / base ' + (c.total / 100).toFixed(2));
     out.push(f + ': ' + (difs.length ? difs.join(' · ') : 'igual') + (c.pendientes.length ? '  [' + c.pendientes.length + ' orden(es) con 2 medios]' : '') + (dia.abiertas ? '  [abiertas: ' + dia.abiertas + ']' : ''));
   }
   Logger.log(out.join('\n'));
