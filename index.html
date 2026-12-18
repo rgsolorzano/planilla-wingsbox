@@ -362,6 +362,10 @@
   .mx-table .inv-cell-alerta,.table-wrap .inv-cell-alerta{
     background:#fee2e2 !important;color:#991b1b
   }
+  /* Estimado de bebidas (hasta que se registre el inventario real de hoy) */
+  .mx-table td.inv-cell-est{color:#1d4ed8;font-style:italic;font-weight:600;box-shadow:inset 0 0 0 1px #93c5fd}
+  .mx-table td.inv-cell-est.inv-cell-alerta{color:#991b1b}
+  .est-tag{display:inline-block;margin-top:2px;padding:0 6px;border-radius:8px;background:#dbeafe;color:#1d4ed8;font-size:9px;font-weight:700;letter-spacing:.3px}
   .inv-matrix th small{display:block}
   .inv-matrix thead th{vertical-align:top}
   .inv-del-dia-btn{margin-top:6px;font-size:11px;padding:3px 8px;white-space:nowrap}
@@ -16531,8 +16535,69 @@ function consBebidasRangoEfectivo(){
    poder repintar únicamente el bloque de resultados cuando el usuario
    escribe en "Buscar bebida", en lugar de reconstruir la página entera
    (que destruía el propio <input> en el que estaba escribiendo).         */
+/* ── ESTIMADO DE STOCK DE HOY (2026-12-18) ─────────────────────────────────
+   El inventario del día a veces se registra tarde y hace falta un número para
+   pedir al proveedor. Mientras una bebida NO tenga conteo de HOY, su celda de
+   hoy muestra un ESTIMADO:
+       Estimado(hoy) = Stock(ayer) + Entradas(ayer) − Salidas(ayer) − Ventas(ayer)
+   (la misma convención del consumo diario: lo contado al empezar el día D
+   menos lo que salió en D). Reglas:
+     · Solo HOY, y solo bebidas con conteo REAL de ayer. No se encadenan
+       estimados: si ayer tampoco hay conteo, no hay estimado.
+     · Solo las bebidas del catálogo de Cotejos (cervezas y gaseosas), que son
+       las que tienen ventas conocidas. Refrescos, complementos y fríos no.
+     · Si el conteo de hoy existe, manda siempre el valor real.
+     · Nunca baja de 0.
+   Las ventas de ayer se leen aparte de las del cuadro Cotejos (su rango puede
+   no incluir ayer). Solo con la base y solo con el módulo de ventas. */
+let estBeb = { fecha:null, ventas:null, ts:0, cargando:false, fallido:null };
+function estBebAyer(){ return fechaMasDias(fechaHoy(), -1); }
+function estBebPuede(){ return leyendoDeLaBase() && isAuthorized() && moduloPermitido('cotejos'); }
+// Lee las ventas de ayer (una vez; se refrescan pasados COT_VIGENCIA_MS) y repinta SOLO la tabla.
+function estBebAsegurar(){
+  if(!estBebPuede() || estBeb.cargando) return;
+  const ayer = estBebAyer();
+  if(estBeb.fallido === ayer) return;                       // no se reintenta solo (evita bucles)
+  if(estBeb.fecha === ayer && Date.now() - estBeb.ts < COT_VIGENCIA_MS) return;
+  estBeb.cargando = true;
+  ventasProductoDiaBase(ayer, ayer).then(filas=>{
+    const set = new Set(COTEJO_BEBIDAS.map(b=>vpdNormalizar(b.venta)));
+    const acc = {};
+    for(const x of filas){
+      const k = vpdNormalizar(x.p); if(!set.has(k)) continue;   // coincidencia EXACTA, como Cotejos
+      acc[k] = (acc[k] || 0) + (Number(x.c) || 0);
+    }
+    estBeb = { fecha:ayer, ventas:acc, ts:Date.now(), cargando:false, fallido:null };
+  }).catch(e=>{
+    console.warn('[Estimado de bebidas] No se pudieron leer las ventas de ayer:', e && e.message || e);
+    estBeb = { fecha:null, ventas:null, ts:0, cargando:false, fallido:ayer };
+  }).then(()=>{
+    const cont = document.getElementById('consBebResultado');
+    if(currentPage==='consolidadoStockBebidas' && cont) cont.innerHTML = consBebTablaHTML();
+  });
+}
+/* Estimados de hoy: Map bebidaId → { valor, stockAyer, mov, ventas }. Vacío si
+   no se puede calcular (sin ventas leídas, sin permiso, hoy fuera del rango…). */
+function estBebCalcular(fechas){
+  const out = new Map();
+  const hoy = fechaHoy(), ayer = estBebAyer();
+  if(!estBebPuede() || !fechas.includes(hoy)) return out;
+  if(estBeb.fecha !== ayer || !estBeb.ventas) return out;
+  for(const e of cotobebidasOrden()){
+    if(!e.bebidaId) continue;
+    if(getStockBebida(e.bebidaId, hoy)) continue;            // ya hay conteo real de hoy
+    const s0 = getStockBebida(e.bebidaId, ayer);
+    if(!s0 || !isFinite(Number(s0.stock))) continue;          // sin conteo real de ayer: no se estima
+    const mov = bebMovNeto(e.bebidaId, ayer);
+    const vend = estBeb.ventas[vpdNormalizar(e.venta)] || 0;
+    const valor = Math.max(0, Math.round((Number(s0.stock) + mov - vend + Number.EPSILON) * 10) / 10);
+    out.set(e.bebidaId, { valor, stockAyer:Number(s0.stock), mov, ventas:vend });
+  }
+  return out;
+}
 function consBebidasDatos(){
   const { desde, hasta, fechas } = consBebidasRangoEfectivo();
+  const estim = estBebCalcular(fechas);
   const categoriaFiltro = consBebidasFilter.categoria;
   const busqueda = (consBebidasFilter.busqueda||'').toLowerCase();
   /* `nombre` y `categoria` pueden faltar en un registro importado o a medio
@@ -16561,7 +16626,9 @@ function consBebidasDatos(){
     ? base.filter(b=>{
         const minimo = b.stockMinimo!=null ? Number(b.stockMinimo) : null;
         if(minimo===null) return false; // sin mínimo configurado → no aplica
-        return fechas.some(f=>{ const r=getStockBebida(b.id,f); return r!=null && Number(r.stock)<minimo; });
+        const est = estim.get(b.id);
+        return fechas.some(f=>{ const r=getStockBebida(b.id,f); return r!=null && Number(r.stock)<minimo; })
+            || (est && est.valor < minimo);
       })
     : base;
   const hayDatos = bebidas.some(b=>fechas.some(f=>getStockBebida(b.id,f)));
@@ -16571,6 +16638,7 @@ function consBebidasDatos(){
     <th colspan="2" style="text-align:center;background:#f1ecfa;padding:4px 2px">
       <div style="font-weight:700;font-size:12px">${fmtFecha(f)}</div>
       <div style="font-weight:400;font-size:10px;color:var(--c-muted)">${DIAS[diaSemana(f)].slice(0,3)}</div>
+      ${(f===fechaHoy() && estim.size) ? '<div class="est-tag" title="Aún sin inventario de hoy: los valores en azul son un estimado">ESTIMADO</div>' : ''}
       <button class="btn btn-ghost btn-sm inv-del-dia-btn" onclick="consBebidasDelDia('${f}')" title="Eliminar todos los registros de este día">🗑️</button>
     </th>`).join('');
 
@@ -16591,6 +16659,14 @@ function consBebidasDatos(){
       const vacías = stock!==null ? Math.max(0, nroVacias - stock) : (tieneVacias ? nroVacias : 0);
       // Solo lectura: mostrar valor como texto sin input editable
       const stockDisplay = stock!==null ? stock : '';
+      const est = (stock===null && f===fechaHoy()) ? estim.get(b.id) : null;
+      if(est){
+        const bajoEst = minimo!==null && est.valor < minimo;
+        const tip = 'ESTIMADO: Inv. de ayer '+est.stockAyer+(est.mov?' '+(est.mov>0?'+ ':'− ')+Math.abs(est.mov)+' (movimientos)':'')+' − ventas de ayer '+est.ventas+' = '+est.valor+
+                    '. Se reemplaza por el valor real cuando se registre el inventario de hoy.'+(bajoEst?' Por debajo del mínimo ('+minimo+').':'');
+        return `<td class="num inv-cell-est${bajoEst?' inv-cell-alerta':''}" title="${tip}">~${est.valor}</td>` +
+               `<td class="num" style="color:#7c3aed;font-weight:400">—</td>`;
+      }
       return `<td class="num${bajoMinimo?' inv-cell-alerta':''}" title="${bajoMinimo?'Stock por debajo del mínimo ('+minimo+')':''}">${stockDisplay}</td>` +
              `<td class="num" style="color:#7c3aed;font-weight:${stock!==null?600:400}">${stock!==null ? vacías : '—'}</td>`;
     }).join('');
@@ -16599,13 +16675,14 @@ function consBebidasDatos(){
       <td class="mx-fix">${b.nombre}${minimo!==null?`<span class="badge b-free" style="float:right;font-size:9px">mín ${minimo}</span>`:''}${tieneVacias?`<span title="Botellas retornables: ${nroVacias}" style="float:right;font-size:9px;color:#7c3aed;margin-right:4px">🍾${nroVacias}</span>`:''}
       </td>${celdas}</tr>`;
   }).join('');
-  return { desde, hasta, fechas, categoriaFiltro, busqueda, bebidas, hayDatos, theadFechas, theadSub, filas };
+  return { desde, hasta, fechas, categoriaFiltro, busqueda, bebidas, hayDatos, theadFechas, theadSub, filas, nEst: estim.size };
 }
 // HTML del bloque de resultados (título + tabla). Idéntico al que producía
 // el renderer; se aísla para poder repintarlo solo a él.
 function consBebTablaHTML(){
   const d = consBebidasDatos();
   return `<h2>Historial (${d.fechas.length} día${d.fechas.length===1?'':'s'}, ${d.bebidas.length} bebida${d.bebidas.length===1?'':'s'})</h2>`+
+    (d.nEst ? `<p class="hint" style="margin:-4px 0 8px"><b style="color:#1d4ed8"><i>~N</i></b> en azul = <b>estimado</b> de hoy (Inv. de ayer ± movimientos − ventas de ayer), solo cervezas y gaseosas. Se reemplaza por el valor real al registrar el inventario de hoy.</p>` : '')+
     ((!d.hayDatos && d.bebidas.length) ? `<div class="empty">No hay registros de stock en el rango seleccionado.</div>` :
      !d.bebidas.length ? `<div class="empty">No hay bebidas que coincidan con los filtros.</div>` : `
     <div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(d.fechas.length,false)}px">
@@ -16703,12 +16780,16 @@ RENDERERS.consolidadoStockBebidas = function(){
     RENDERERS.consolidadoStockBebidas();
   };
   if(verCotejos) cotejosBind();
+  estBebAsegurar();       // lee las ventas de ayer para el estimado de hoy (repinta solo la tabla)
   document.getElementById('consBebExport').onclick=()=>{
     const datos=[];
     // Se recalcula al pulsar: si la búsqueda cambió sin repintar la página,
     // el Excel refleja exactamente lo que se está viendo en la tabla.
     const dx = consBebidasDatos();
-    dx.bebidas.forEach(b=>{ dx.fechas.forEach(f=>{ const r=getStockBebida(b.id,f); datos.push({ fecha:f, categoria:b.categoria, bebida:b.nombre, stock:r!=null?r.stock:'' }); }); });
+    const estX = estBebCalcular(dx.fechas);
+    dx.bebidas.forEach(b=>{ dx.fechas.forEach(f=>{ const r=getStockBebida(b.id,f);
+      const e = (r==null && f===fechaHoy()) ? estX.get(b.id) : null;
+      datos.push({ fecha:f, categoria:b.categoria, bebida:b.nombre, stock:r!=null?r.stock:'', estimado:e?e.valor:'' }); }); });
     exportarExcelSimple('StockBebidas',datos,`consolidado_bebidas_${desde}_a_${hasta}_${excelTimestamp()}.xlsx`);
     toast('Excel de consolidado de bebidas descargado','success');
   };
