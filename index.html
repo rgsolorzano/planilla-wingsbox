@@ -16333,6 +16333,8 @@ window.bebCatDel = function(id){
 
 /* ─── 11D-2: Stock Diario de Bebidas ─── */
 let stockBebidasFecha = fechaHoy();
+// Envases de REFRESCOS que se pueden usar en «Registrar movimiento» (además de las 21 de cotejo).
+const MOV_REFRESCOS = ['CHICHA BOTELLA (1L)','CHICHA BOTELLA (2L)','CAMU CAMU BOTELLA (1L)','EMOLIENTE BOTELLA (1L)'];
 RENDERERS.stockDiarioBebidas = function(){
   const el = document.getElementById('page-stockDiarioBebidas');
   const activas = S.bebidasCat.filter(b=>b.activo!==false).sort((a,b_)=>a.categoria.localeCompare(b_.categoria)||a.nombre.localeCompare(b_.nombre));
@@ -16353,7 +16355,13 @@ RENDERERS.stockDiarioBebidas = function(){
   }).join('');
   // Opciones del desplegable: las 21 bebidas de cotejo que existan en el
   // catálogo, en su orden fijo. El value es el bebidaId, nunca el nombre.
-  const bebsMov = cotejoBebidasResueltas().filter(x=>x.bebidaId);
+  /* Más 4 envases de REFRESCOS (2026-12-18): llegan por botella y su stock se
+     cuenta por botella, así que sus entradas deben poder registrarse para que
+     el consumo de las jarras (Cotejos) no salga descuadrado. Se resuelven por
+     nombre dentro de la categoría REFRESCOS; value = bebidaId, como siempre. */
+  const bebsRef = MOV_REFRESCOS.map(n=>{ const id = cotRefBebidaId(n); const b = id && S.bebidasCat.find(x=>x.id===id);
+    return b ? { bebidaId:id, venta:b.nombre } : null; }).filter(Boolean);
+  const bebsMov = cotejoBebidasResueltas().filter(x=>x.bebidaId).concat(bebsRef);
   const optsBeb = bebsMov.map(x=>`<option value="${x.bebidaId}">${x.venta}</option>`).join('');
   const movsDia = bebMovsDe(stockBebidasFecha);
 
@@ -16372,7 +16380,7 @@ RENDERERS.stockDiarioBebidas = function(){
         <tbody id="bebMovBody"></tbody>
       </table></div>
       <div class="actions" style="margin-top:10px"><button class="btn btn-primary" id="bebMovSave">💾 Guardar movimientos</button></div>`
-      : `<p class="empty">Ninguna de las bebidas de cotejo existe en el catálogo.</p>`}
+      : `<p class="empty">Ninguna de las bebidas para movimientos existe en el catálogo.</p>`}
       ${movsDia.length? `<h3 style="font-size:13px;margin:16px 0 6px">Movimientos registrados el ${fmtFecha(stockBebidasFecha)} (${movsDia.length})</h3>
         <div class="table-wrap"><table>
           <thead><tr><th>Bebida</th><th class="num">Cantidad</th><th>Tipo</th><th>Acciones</th></tr></thead>
