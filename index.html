@@ -7295,7 +7295,7 @@ function cotejosCuadroHTML(){
             <option value="refrescos" ${tipo==='refrescos'?'selected':''}>Solo refrescos</option>
           </select></div>
       </div>
-      <p class="hint" style="margin-top:0"><b>Diferencia = Consumo − Ventas</b>. Un guion (—) significa que falta el conteo físico para calcular el consumo; nunca es un cero.${rangoCalc}</p>
+      <p class="hint" style="margin-top:0"><b>Diferencia = Ventas − Consumo</b>. Un guion (—) significa que falta el conteo físico para calcular el consumo; nunca es un cero.${rangoCalc}</p>
       ${!periodos.length ? `<p class="empty">Selecciona un rango de fechas válido.</p>`
         : `<div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(periodos.length,false)}px">
              ${alinColgroup(3, periodos.length, false)}
