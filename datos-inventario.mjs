@@ -28,7 +28,7 @@
 /* La versión de ESTE archivo. El arranque la coteja con la del index y avisa
    si no coinciden: una subida a medias deja un .mjs viejo en caché sirviendo
    código que ya se arregló, y eso costó una tarde de dar vueltas. */
-export const VERSION = '2026-12-15.1';
+export const VERSION = '2026-12-21.1';
 
 const t = x => (x === null || x === undefined) ? '' : x;
 const n0 = x => (x === null || x === undefined || x === '') ? 0 : Number(x);
@@ -269,8 +269,12 @@ export function crearLectorInventario(consultar){
        se vuelven a juntar por ese id base, que es justo para lo que se
        guardó con ese sufijo. */
     const filasLic = new Map();
+    const entradasLic = [];        // botellas que ENTRARON (tipo 'entrada'); aparte del conteo
     for(const m of movimientos){
       if(porId.get(m.articulo_id)?.categoria !== 'licores') continue;
+      /* 'entrada' = mercadería que llegó (21/12/2026). NO es el conteo ('ingreso')
+         ni una salida: sin este desvío caería en el else y contaría como salida. */
+      if(m.tipo === 'entrada'){ entradasLic.push(m); continue; }
       /* Las filas que escribe la app nacen sin id_externo, porque
          guardar_movimiento no lo guarda. Sin un id propio todas caerían en
          la misma clave '' y se verían como UNA sola fila. El id derivado del
@@ -288,6 +292,11 @@ export function crearLectorInventario(consultar){
     for(const f of [...filasLic.values()].sort(porClaves(r => r.fecha, r => r.id)))
       hojas.InvLicores.push([f.id, f.bebidaId, f.fecha, f.entradaOzs, f.entradaBots,
                              f.salidaOzs, f.salidaBots]);
+
+    hojas.EntradasLicores = [['id','bebidaId','fecha','botellas']];
+    for(const m of entradasLic.sort(porClaves(r => r.fecha, r => ext(r))))
+      hojas.EntradasLicores.push([`el:${ext(m)}:${m.fecha}`, ext(m), m.fecha,
+                                  n0(m.cantidad_botellas) || n0(m.cantidad)]);
 
     /* Los movimientos que escribe la app nacen sin id_externo, porque
        guardar_movimiento no lo guarda. La app aguanta un id vacío —le pone

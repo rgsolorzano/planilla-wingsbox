@@ -366,6 +366,7 @@
   .mx-table td.inv-cell-est{color:#1d4ed8;font-style:italic;font-weight:600;box-shadow:inset 0 0 0 1px #93c5fd}
   .mx-table td.inv-cell-est.inv-cell-alerta{color:#991b1b}
   .est-tag{display:inline-block;margin-top:2px;padding:0 6px;border-radius:8px;background:#dbeafe;color:#1d4ed8;font-size:9px;font-weight:700;letter-spacing:.3px}
+  .lic-ent{display:inline-block;padding:0 4px;border-radius:8px;background:#d1fae5;color:#065f46;font-size:10px;font-weight:700}
   .inv-matrix th small{display:block}
   .inv-matrix thead th{vertical-align:top}
   .inv-del-dia-btn{margin-top:6px;font-size:11px;padding:3px 8px;white-space:nowrap}
@@ -783,7 +784,8 @@ const K = {
   // Módulo Inventario Menaje
   menajeArticulos:'inv_menaje_art', menajeInventario:'inv_menaje_stock', seedMenaje:'inv_menaje_seedDone',
   cocinaProductos:'inv_cocina_prod', cocinaInventario:'inv_cocina_stock', seedCocina:'inv_cocina_seedDone',
-  cocinaMovimientos:'inv_cocina_movs', bebidasMovs:'pl_bebidasMovs'
+  cocinaMovimientos:'inv_cocina_movs', bebidasMovs:'pl_bebidasMovs',
+  licoresEntradas:'pl_licoresEntradas'
 };
 const DIAS = ['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'];
 const TIPOS_DESC = ['Adelanto','Comida','Falta','Rotura','Error de cobro','No marcación','Otros'];
@@ -1095,7 +1097,7 @@ function retrasoMensualMinutos(emp, year, month){
 }
 
 /* Estado en memoria (se sincroniza con localStorage) */
-let S = { emp:[], hor:[], mar:[], desc:[], pago:[], libre:[], prop:[], tarjetaVal:[], meseros:[], insumos:[], produccion:[], prodInsumos:[], licores:[], invLicores:[], bebidasCat:[], stockBebidas:[], efectivoCaja:[], salonProductos:[], salonInventario:[], menajeArticulos:[], menajeInventario:[], cocinaProductos:[], cocinaInventario:[], cocinaMovimientos:[], bebidasMovs:[] };
+let S = { emp:[], hor:[], mar:[], desc:[], pago:[], libre:[], prop:[], tarjetaVal:[], meseros:[], insumos:[], produccion:[], prodInsumos:[], licores:[], invLicores:[], bebidasCat:[], stockBebidas:[], efectivoCaja:[], salonProductos:[], salonInventario:[], menajeArticulos:[], menajeInventario:[], cocinaProductos:[], cocinaInventario:[], cocinaMovimientos:[], bebidasMovs:[], licoresEntradas:[] };
 function reloadState(){
   S.emp=load(K.emp); S.hor=load(K.hor); S.mar=load(K.mar);
   migrarCondiciones();   // idempotente: cada empleado tiene al menos una condición
@@ -1127,6 +1129,7 @@ function reloadState(){
   S.cocinaInventario=load(K.cocinaInventario);
   S.cocinaMovimientos=load(K.cocinaMovimientos);
   S.bebidasMovs=load(K.bebidasMovs);
+  S.licoresEntradas=load(K.licoresEntradas);
   if(!S.cocinaProductos.length && !localStorage.getItem(K.seedCocina)) seedCocinaProductos(true);
   menajeSanearInventario(); // invariantes: sin huérfanos, sin duplicados, enteros
 }
@@ -1145,7 +1148,7 @@ function limpiarEstadoDominio(domain){
   if(domain==='planilla'){
     S.emp=[]; S.hor=[]; S.mar=[]; S.desc=[]; S.pago=[]; S.libre=[]; S.tarjetaVal=[];
   }else if(domain==='inventario'){
-    S.insumos=[]; S.produccion=[]; S.licores=[]; S.invLicores=[]; S.bebidasCat=[]; S.stockBebidas=[]; S.efectivoCaja=[]; S.salonProductos=[]; S.salonInventario=[];
+    S.insumos=[]; S.produccion=[]; S.licores=[]; S.invLicores=[]; S.licoresEntradas=[]; S.bebidasCat=[]; S.stockBebidas=[]; S.efectivoCaja=[]; S.salonProductos=[]; S.salonInventario=[];
     S.prop=[]; S.meseros=[];
   }
 }
@@ -15010,6 +15013,25 @@ function invLicorUpsert(licorId, fecha, botellas, onzas){
                            salidaOzs:0, salidaBots:0 });
 }
 
+/* ─── Entradas de botellas de licores (2026-12-21) ─────────────────────────
+   Botellas que llegaron un día (compra al proveedor). Sin esto, una compra
+   grande aparecía como consumo negativo enorme (12 botellas de vino el
+   18/12). Se guardan APARTE del inventario físico: en la base 'ingreso' de un
+   licor es el conteo del día, así que las entradas viajan con tipo 'entrada'
+   (cantidad y botellas = nº de botellas). Una por licor y día.
+   Consumo(D) = Inventario(D) + Entradas(D) × Oz por botella − Inventario(D+1) */
+function entradaBotsLicor(licorId, fecha){
+  const e = S.licoresEntradas.find(x=>x.bebidaId===licorId && x.fecha===fecha);
+  return e ? (Number(e.botellas)||0) : 0;
+}
+function entradaLicorUpsert(licorId, fecha, botellas){
+  const e = S.licoresEntradas.find(x=>x.bebidaId===licorId && x.fecha===fecha);
+  if(botellas>0){
+    if(e) e.botellas = botellas;
+    else S.licoresEntradas.push({ id:uid(), bebidaId:licorId, fecha, botellas });
+  }else if(e) S.licoresEntradas = S.licoresEntradas.filter(x=>x!==e);
+}
+
 /* Inventario físico total de un licor en onzas, o null si ese día no se tomó.
    null y 0 son cosas distintas: 0 es "no queda nada" y null es "no se contó",
    y confundirlos inventaría consumos que nadie midió.
@@ -15138,6 +15160,7 @@ RENDERERS.invDiarioLicores = function(){
   /* Un conteo guardado se muestra con sus ceros. Antes un 0 se pintaba en
      blanco, y un licor contado en 0/0 parecía «no contado»: ahora que vaciar
      la fila borra el conteo, guardar cualquier otro licor lo habría borrado. */
+  const entCol = leyendoDeLaBase();      // las entradas solo se guardan en la base
   const filas = licoresOrdenados.map(b=>{
     const r = getInvLicor(b.id, invLicoresFecha);
     const inv = invFisicoLicor(b.id, r);
@@ -15145,6 +15168,7 @@ RENDERERS.invDiarioLicores = function(){
       <td>${b.nombre}</td>
       <td class="num"><input type="number" class="invLicBot" data-id="${b.id}" min="0" step="1" value="${inv!==null ? (Number(r.entradaBots)||0) : ''}" placeholder=""></td>
       <td class="num"><input type="number" class="invLicOz" data-id="${b.id}" min="0" step="0.01" value="${inv!==null ? (Number(r.entradaOzs)||0) : ''}" placeholder=""></td>
+      ${entCol ? `<td class="num"><input type="number" class="invLicEnt" data-id="${b.id}" min="0" step="1" value="${entradaBotsLicor(b.id, invLicoresFecha) || ''}" placeholder=""></td>` : ''}
       <td class="num" style="color:var(--c-muted)">${inv!==null ? inv.toFixed(1)+' oz' : '&#8212;'}</td>
     </tr>`;
   }).join('');
@@ -15163,6 +15187,7 @@ RENDERERS.invDiarioLicores = function(){
             <th>Licor</th>
             <th class="num" style="background:#e9d5ff;color:#4c1d95">Botellas</th>
             <th class="num" style="background:#e9d5ff;color:#4c1d95">Onzas</th>
+            ${entCol ? '<th class="num" style="background:#d1fae5;color:#065f46" title="Botellas que llegaron este día (compra). Se suman al consumo del día en el cotejo.">Entradas (botellas)</th>' : ''}
             <th class="num" style="color:#6d28d9">Total</th>
           </tr>
         </thead>
@@ -15172,7 +15197,7 @@ RENDERERS.invDiarioLicores = function(){
         <button class="btn btn-primary" id="invLicGuardar">💾 Guardar Inventario</button>
         <button class="btn btn-green" id="invLicExport">⬇ Exportar Excel</button>
       </div>
-      <p class="hint">Botellas solo enteros; onzas aceptan decimales. <b>Total = (Botellas × Oz por botella) + Onzas</b>. Un único registro por Fecha + Licor; si ya existe se actualizará sin crear duplicados.</p>
+      <p class="hint">Botellas solo enteros; onzas aceptan decimales. <b>Total = (Botellas × Oz por botella) + Onzas</b>. Un único registro por Fecha + Licor; si ya existe se actualizará sin crear duplicados.${entCol ? ' <b>Entradas (botellas)</b>: botellas que llegaron ese día (enteros); se suman al consumo de ese día en el cotejo y no cambian el inventario contado. Vacío = no entró nada.' : ''}</p>
     </div>`;
   document.getElementById('invLicFecha').onchange=(e)=>{ invLicoresFecha=e.target.value||fechaHoy(); RENDERERS.invDiarioLicores(); };
   document.getElementById('invLicGuardar').onclick=invLicoresGuardar;
@@ -15189,14 +15214,32 @@ async function invLicoresGuardar(){
     const v=inp.value.trim(); const bad=(v!=='' && (isNaN(Number(v))||Number(v)<0||!Number.isInteger(Number(v))));
     inp.classList.toggle('invalid',bad); if(bad) ok=false;
   });
-  if(!ok){ toast('Onzas deben ser números ≥0 (decimales permitidos); botellas deben ser enteros ≥0','error'); return; }
+  document.querySelectorAll('.invLicEnt').forEach(inp=>{
+    const v=inp.value.trim(); const bad=(v!=='' && (isNaN(Number(v))||Number(v)<0||!Number.isInteger(Number(v))));
+    inp.classList.toggle('invalid',bad); if(bad) ok=false;
+  });
+  if(!ok){ toast('Onzas deben ser números ≥0 (decimales permitidos); botellas y entradas deben ser enteros ≥0','error'); return; }
 
-  let guardados=0;
+  let guardados=0, cambiosEnt=0;
   const contados=[];                 // lo que se mandará a la base, si toca
   const aBorrar=[];                  // conteos guardados cuya fila se vació
   document.querySelectorAll('.invLicBot').forEach(botEl=>{
     const licorId=botEl.dataset.id;
     const ozEl=document.querySelector(`.invLicOz[data-id="${licorId}"]`);
+    /* Entradas de botellas: independientes del conteo. Solo viaja lo que
+       cambió respecto a lo guardado (vacío o 0 = no entró nada → se borra). */
+    const entEl=document.querySelector(`.invLicEnt[data-id="${licorId}"]`);
+    if(entEl){
+      const nueva = entEl.value.trim()==='' ? 0 : Number(entEl.value);
+      const previa = entradaBotsLicor(licorId, invLicoresFecha);
+      if(nueva!==previa){
+        entradaLicorUpsert(licorId, invLicoresFecha, nueva);
+        contados.push(nueva>0
+          ? { productoId:licorId, fecha:invLicoresFecha, tipo:'entrada', cantidad:nueva, botellas:nueva }
+          : { productoId:licorId, fecha:invLicoresFecha, tipo:'entrada', borrar:true });
+        cambiosEnt++;
+      }
+    }
     // Fila vacía: no se guarda. Un licor sin conteo debe quedar sin registro,
     // no registrado en cero, para que el cotejo muestre "—" y no un consumo.
     const alguno=[botEl,ozEl].some(el=>el&&el.value.trim()!=='');
@@ -15215,7 +15258,7 @@ async function invLicoresGuardar(){
                     cantidad:oz, botellas:bot });
     guardados++;
   });
-  if(!guardados && !aBorrar.length){ toast('Ingresa al menos un valor antes de guardar','error'); return; }
+  if(!guardados && !aBorrar.length && !cambiosEnt){ toast('Ingresa al menos un valor antes de guardar','error'); return; }
   if(aBorrar.length){
     const nombres=aBorrar.map(r=>{ const l=S.licores.find(x=>x.id===r.bebidaId); return l?l.nombre:r.bebidaId; });
     if(!confirm('Vas a borrar el conteo del '+fmtFecha(invLicoresFecha)+' de: '+nombres.join(', ')+
@@ -15232,6 +15275,7 @@ async function invLicoresGuardar(){
     });
   }
   save(K.invLicores,S.invLicores);
+  save(K.licoresEntradas,S.licoresEntradas);
 
   if(leyendoDeLaBase()){
     /* El inventario físico del día viaja como movimiento de tipo 'ingreso':
@@ -15262,6 +15306,7 @@ function invLicoresExportar(){
     return { fecha:invLicoresFecha, licor:b.nombre, tamanoMl:b.tamanoMl, ozPorBotella:b.ozPorBotella,
              pesoBotella:Number(b.pesoBotella)||0,
              botellas:r?r.entradaBots:'', onzas:r?r.entradaOzs:'',
+             entradas_botellas: entradaBotsLicor(b.id,invLicoresFecha) || '',
              oz_sin_botella: r ? Number(ozSinBotella(b.id, r.entradaOzs).toFixed(2)) : '',
              inventario_oz: inv!==null ? Number(inv.toFixed(2)) : '' };
   });
@@ -15820,10 +15865,12 @@ RENDERERS.cotejoLicores = function(){
       // El inventario del día siguiente: el de la columna de al lado, o el de
       // la fecha de referencia cuando este es el último día del rango.
       const invSig = (i+1 < invs.length) ? invs[i+1] : invRef;
-      const consumo = (inv!==null && invSig!==null) ? inv - invSig : null;
+      // Las botellas que entraron ese día (compra) se suman: no son consumo negativo.
+      const entBots = entradaBotsLicor(lic.id, f);
+      const consumo = (inv!==null && invSig!==null) ? inv + entBots * ozPorBotella(lic.id) - invSig : null;
       /* Botellas tal como se registraron y onzas SIN BOTELLA (Oz medido − Peso
          de botella). Solo para mostrar; el consumo se calcula con el total. */
-      return { inv, consumo, tieneInv: inv!==null,
+      return { inv, consumo, entBots, tieneInv: inv!==null,
                bot: r ? (r.entradaBots||0) : null,
                oz:  r ? ozSinBotella(lic.id, r.entradaOzs) : null };
     });
@@ -15881,7 +15928,7 @@ RENDERERS.cotejoLicores = function(){
     // Onzas con máximo 1 decimal (restar el peso deja restos como 24.0499999…).
     const oz1 = v => Math.round((v + Number.EPSILON) * 10) / 10;
     const celdas = f.dias.map(d=>
-      `<td class="num" style="border-left:2px solid #e9d5ff">${d.tieneInv ? val(d.bot) : '&#8212;'}</td>` +
+      `<td class="num" style="border-left:2px solid #e9d5ff">${d.tieneInv ? val(d.bot) : '&#8212;'}${d.entBots ? ` <span class="lic-ent" title="Entraron ${d.entBots} botella(s) este día; ya están sumadas al consumo">+${d.entBots}</span>` : ''}</td>` +
       `<td class="num">${d.tieneInv ? val(d.oz===null ? null : oz1(d.oz)) : '&#8212;'}</td>` +
       `<td class="num" style="border-left:1px solid #ede9fe;color:${d.consumo!==null&&d.consumo>0?'#059669':d.consumo!==null&&d.consumo<0?'#dc2626':'inherit'}">${d.consumo!==null ? d.consumo.toFixed(1) : '&#8212;'}</td>`
     ).join('');
@@ -15904,7 +15951,7 @@ RENDERERS.cotejoLicores = function(){
 
   el.innerHTML = `
     <div class="page-head"><div><h1>&#x1F4CA; Cotejo de Consumo de Licores</h1>
-      <p>Inventario f&#237;sico d&#237;a a d&#237;a y el consumo que se deduce de &#233;l. <b>Consumo del d&#237;a</b>: lo que hab&#237;a ese d&#237;a menos lo que hab&#237;a al siguiente.</p></div></div>
+      <p>Inventario f&#237;sico d&#237;a a d&#237;a y el consumo que se deduce de &#233;l. <b>Consumo del d&#237;a</b>: lo que hab&#237;a ese d&#237;a, m&#225;s las botellas que entraron (<span class="lic-ent">+N</span>), menos lo que hab&#237;a al siguiente.</p></div></div>
     ${faltaRef ? `<div class="card" style="border-left:4px solid #f59e0b;background:#fffbeb">
       <b>&#9888; Falta el inventario del ${fmtFecha(fechaRef)}.</b> Sin &#233;l no se puede calcular el consumo del
       ${fmtFecha(cotejoLicFechaFin)}, as&#237; que esa columna aparece en gui&#243;n y el consumo total del periodo
@@ -17185,7 +17232,7 @@ const GS_FILE_NAME_INVENTARIO = 'WingsBox Inventario - Datos';
    faltan). 'Meseros' es el padrón mínimo (id + nombre) que necesita el
    formulario de Propinas en las cuentas sin acceso al spreadsheet de
    Planilla; lo escribe la cuenta combinada y lo leen ambas. */
-const GS_SHEETS_INVENTARIO = ['Insumos','Produccion','ProduccionInsumos','Licores','InvLicores','BebidasCat','StockBebidas','EfectivoCaja','Meta','SalonProductos','SalonInventario','MenajeArticulos','MenajeInventario','Cocina','InvCocina','MovCocina','MovBebidas','Propinas','Meseros'];
+const GS_SHEETS_INVENTARIO = ['Insumos','Produccion','ProduccionInsumos','Licores','InvLicores','EntradasLicores','BebidasCat','StockBebidas','EfectivoCaja','Meta','SalonProductos','SalonInventario','MenajeArticulos','MenajeInventario','Cocina','InvCocina','MovCocina','MovBebidas','Propinas','Meseros'];
 // Clave en localStorage para recordar el spreadsheet de inventario de esta cuenta/dispositivo.
 K.gsheetIdInv = 'pl_gsheetId_inv';
 // Clave en localStorage para recordar el spreadsheet de esta cuenta.
@@ -17821,6 +17868,7 @@ function gsSerializeInventario(){
     Meseros: gsRowsToMatrix(['id','nombre'], meseroPadronExport()),
     Licores: gsRowsToMatrix(['id','nombre','tamanoMl','ozPorBotella','pesoBotella'], S.licores),
     InvLicores: gsRowsToMatrix(['id','bebidaId','fecha','entradaOzs','entradaBots','salidaOzs','salidaBots'], S.invLicores),
+    EntradasLicores: gsRowsToMatrix(['id','bebidaId','fecha','botellas'], S.licoresEntradas),
     BebidasCat: gsRowsToMatrix(['id','categoria','nombre','activo','nroBotellasVacias','stockMinimo'],
       S.bebidasCat.map(b=>({...b, activo:b.activo!==false?1:0,
         nroBotellasVacias: b.nroBotellasVacias!=null ? b.nroBotellasVacias : '',
@@ -19630,6 +19678,13 @@ async function gsLoadFromSheets(domain='planilla', opts={}){
           salidaOzs:Number(r.salidaOzs)||0, salidaBots:Number(r.salidaBots)||0 };
       });
       migrarInvLicores(); // fusiona pares Entrada/Salida si vienen del formato antiguo
+      /* Botellas que ENTRARON (mercadería) por licor y día. Aparte de InvLicores,
+         porque ahí 'entrada' significa inventario contado. */
+      if(puedeAplicar('EntradasLicores', S.licoresEntradas))
+      S.licoresEntradas = (byName['EntradasLicores']||[]).map(r=>({
+        id:String(r.id||uid()), bebidaId:String(r.bebidaId||''), fecha:normFechaGS(r.fecha), botellas:Number(r.botellas)||0
+      })).filter(r=>r.bebidaId && /^\d{4}-\d{2}-\d{2}$/.test(r.fecha) && r.botellas>0);
+      save(K.licoresEntradas, S.licoresEntradas);
       S.bebidasCat = (byName['BebidasCat']||[]).map(r=>({ id:String(r.id||uid()), categoria:String(r.categoria||'').trim(), nombre:String(r.nombre||'').trim(), activo: !(r.activo===0||r.activo==='0'||r.activo===false||String(r.activo).trim().toLowerCase()==='false'),
         nroBotellasVacias: (r.nroBotellasVacias!==undefined&&r.nroBotellasVacias!==null&&r.nroBotellasVacias!=='') ? Number(r.nroBotellasVacias) : null,
         stockMinimo: (r.stockMinimo!==undefined&&r.stockMinimo!==null&&r.stockMinimo!=='') ? Number(r.stockMinimo) : null }));
@@ -19874,7 +19929,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-15.1';
+const APP_VERSION = '2026-12-21.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
