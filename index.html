@@ -7607,10 +7607,11 @@ RENDERERS.empleados = function(){
       </div>
     </div>
     <div class="card">
-      <h2>Lista de empleados (${empVerInactivos ? S.emp.length : S.emp.filter(empEsActivo).length})</h2>
+      <h2>Lista de empleados (${S.emp.filter(e=>empFilasLista(e).length).length})</h2>
       <div class="toolbar" style="margin-bottom:8px">
         <label class="pill"><input type="checkbox" id="empVerInact" ${empVerInactivos?'checked':''}> Mostrar inactivos${S.emp.some(e=>!empEsActivo(e)) ? ` (${S.emp.filter(e=>!empEsActivo(e)).length})` : ''}</label>
-        <span class="hint" style="margin:0">Un empleado inactivo no aparece en listas, cuadrante ni propinas; en Consolidado, Cálculo y Boletas solo sale en los períodos en que trabajó.</span>
+        <label class="pill"><input type="checkbox" id="empVerNoVig" ${empVerNoVigentes?'checked':''}> Mostrar no vigentes${(()=>{ const n=S.emp.filter(e=>empVerInactivos||empEsActivo(e)).reduce((a,e)=>{ const cs=condicionesDe(e); return a+cs.filter(c=>!empCondVigenteLista(cs,c)).length; },0); return n?` (${n})`:''; })()}</label>
+        <span class="hint" style="margin:0">Un empleado inactivo no aparece en listas, cuadrante ni propinas; «no vigente» = condición con fecha de cese (si solo hay una, se considera vigente). En Consolidado, Cálculo y Boletas solo sale en los períodos en que trabajó.</span>
       </div>
       <div class="table-wrap">
         <table>
@@ -7624,11 +7625,12 @@ RENDERERS.empleados = function(){
             <th>Acciones</th>
           </tr></thead>
           <tbody>
-            ${S.emp.filter(e=>empVerInactivos || empEsActivo(e)).length ? S.emp.filter(e=>empVerInactivos || empEsActivo(e)).flatMap(e=>{
+            ${S.emp.some(e=>empFilasLista(e).length) ? S.emp.filter(e=>empFilasLista(e).length).flatMap(e=>{
               // Una fila POR CONDICIÓN. Sigue siendo la misma persona: el id
               // del empleado no cambia y las acciones operan sobre él.
               const conds = condicionesDe(e);
               return (conds.length?conds:[null]).map((cond, idxC)=>{
+              if(!empVerNoVigentes && !empCondVigenteLista(conds, cond)) return '';   // condición no vigente oculta
               const c=empCalc(e, cond);
               const inact=!empEsActivo(e);
               const vigente = cond && !cond.hasta;
@@ -7659,7 +7661,7 @@ RENDERERS.empleados = function(){
                   <button class="btn-icon del" onclick="empDel('${e.id}')">🗑️ Eliminar</button>
                 </td>
               </tr>`;});}).join('')
-            : `<tr><td colspan="15" class="empty">${S.emp.length ? 'No hay empleados activos. Marca «Mostrar inactivos» para verlos.' : 'No hay empleados. Crea el primero arriba.'}</td></tr>`}
+            : `<tr><td colspan="15" class="empty">${S.emp.length ? 'No hay empleados con estos filtros. Marca «Mostrar inactivos» o «Mostrar no vigentes» para ver más.' : 'No hay empleados. Crea el primero arriba.'}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -7667,6 +7669,7 @@ RENDERERS.empleados = function(){
 
   document.getElementById('empSave').onclick = empSave;
   document.getElementById('empVerInact').onchange = (ev)=>{ empVerInactivos = ev.target.checked; RENDERERS.empleados(); };
+  document.getElementById('empVerNoVig').onchange = (ev)=>{ empVerNoVigentes = ev.target.checked; RENDERERS.empleados(); };
   // ── Gestión de CONDICIONES del empleado en edición ──
   const zonaCond = document.getElementById('empCondZona');
   if(zonaCond && editEmpId){
@@ -7804,6 +7807,20 @@ function empSave(){
   RENDERERS.empleados();
 }
 let empVerInactivos = false;   // filtro de la lista: por defecto solo activos
+let empVerNoVigentes = false;  // filtro de la lista: por defecto solo condiciones vigentes
+/* Condición vigente para la LISTA: la que no tiene fecha de cese. Si el
+   empleado tiene una sola condición, esa se toma como la vigente aunque
+   tenga cese. */
+function empCondVigenteLista(conds, cond){
+  return !cond || conds.length <= 1 || !cond.hasta;
+}
+/* Filas (condiciones) de un empleado que pasan los filtros de la lista. */
+function empFilasLista(e){
+  if(!(empVerInactivos || empEsActivo(e))) return [];
+  const conds = condicionesDe(e);
+  const todas = conds.length ? conds : [null];
+  return todas.filter(c=> empVerNoVigentes || empCondVigenteLista(conds, c));
+}
 window.empEdit = function(id){ editEmpId=id; editCondId=null; RENDERERS.empleados(); window.scrollTo({top:0,behavior:'smooth'}); };
 // Alterna el estado activo/inactivo del empleado sin borrar ningún dato histórico.
 window.empToggleActivo = function(id){
@@ -19954,7 +19971,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-22.1';
+const APP_VERSION = '2026-12-22.2';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
