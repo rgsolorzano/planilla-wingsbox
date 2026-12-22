@@ -1160,9 +1160,28 @@ function esMesero(e){ return empTipo(e)==='Mesero'; }
 function esCocina(e){ return empTipo(e)==='Cocina'; }
 // Empleado activo: por defecto activo si el campo no existe (compatibilidad con datos históricos).
 function empEsActivo(e){ return !(e && e.activo === false); }
-// Visibilidad: cuando false el empleado se oculta de TODOS los módulos operativos
-// (cuadrante, propinas, calculo, consolidado, dropdowns) pero sus datos se conservan.
-function empEsVisible(e){ return !(e && e.visible === false); }
+/* Visibilidad = estado ACTIVO (22/12/2026). Ya no existe un flag aparte: un
+   empleado inactivo se oculta de las listas, desplegables, cuadrante y
+   propinas, pero sus datos se conservan. Los reportes de períodos pasados
+   (Consolidado, Cálculo, Boletas) siguen mostrándolo en los períodos en que
+   trabajó: ver empsParaPeriodo(). */
+function empEsVisible(e){ return empEsActivo(e); }
+/* ¿Un empleado INACTIVO trabajó en esa quincena? Sí si alguna condición suya
+   cubre la quincena Y registró horas efectivas o un pago extra. El sueldo base
+   no cuenta: un inactivo sin fecha de cese no debe aparecer para siempre. */
+function empTrabajoEnPeriodo(e, year, month, q){
+  try{
+    if(!segmentosQuincena(e, year, month, q).some(s=>s.condicionId)) return false;
+    const r = calcQuincenaEmpleado(e, year, month, q);
+    const t = (r && r.tot) || {};
+    return (Number(t.horasEf)||0) > 0 || (Number(t.pagoManual)||0) > 0 || (Number(t.pagoFeriado)||0) > 0;
+  }catch(err){ return false; }
+}
+/* Empleados que salen en un reporte de un período: los activos, más los
+   inactivos que trabajaron en él. */
+function empsParaPeriodo(year, month, q){
+  return S.emp.filter(e=>empEsActivo(e) || empTrabajoEnPeriodo(e, year, month, q));
+}
 
 // Antigüedad calculada desde fechaIngreso hasta hoy
 /* Antigüedad de una condición: desde su ingreso hasta su cese (si lo tiene)
@@ -1183,12 +1202,6 @@ function calcAntiguedad(fechaIngreso, fechaCese){
   return `${totalMeses} mes${totalMeses!==1?'es':''}  ${d} día${d!==1?'s':''}`;
 }
 
-// Toggle visibilidad directamente desde la lista de empleados
-window.toggleVisibilidad = function(id){
-  const e=S.emp.find(x=>x.id===id); if(!e) return;
-  e.visible = !empEsVisible(e);
-  save(K.emp,S.emp); syncEmpleados(); RENDERERS.empleados();
-};
 // Empleado "libre": cobra por horas trabajadas, no por sueldo quincenal.
 // Compatibilidad: si no tiene el campo esLibre, se asume false (empleado normal).
 function empEsLibre(e){ return !!(e && e.esLibre===true); }
@@ -7594,7 +7607,11 @@ RENDERERS.empleados = function(){
       </div>
     </div>
     <div class="card">
-      <h2>Lista de empleados (${S.emp.length})</h2>
+      <h2>Lista de empleados (${empVerInactivos ? S.emp.length : S.emp.filter(empEsActivo).length})</h2>
+      <div class="toolbar" style="margin-bottom:8px">
+        <label class="pill"><input type="checkbox" id="empVerInact" ${empVerInactivos?'checked':''}> Mostrar inactivos${S.emp.some(e=>!empEsActivo(e)) ? ` (${S.emp.filter(e=>!empEsActivo(e)).length})` : ''}</label>
+        <span class="hint" style="margin:0">Un empleado inactivo no aparece en listas, cuadrante ni propinas; en Consolidado, Cálculo y Boletas solo sale en los períodos en que trabajó.</span>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr>
@@ -7604,27 +7621,24 @@ RENDERERS.empleados = function(){
             <th class="num">H. cierre</th><th class="num">H. semana</th><th class="num">H. total</th>
             <th class="num">S./hora</th><th class="num">S./h calc</th>
             <th>F. Ingreso</th><th>Antigüedad</th>
-            <th style="text-align:center">Visible</th>
             <th>Acciones</th>
           </tr></thead>
           <tbody>
-            ${S.emp.length ? S.emp.flatMap(e=>{
+            ${S.emp.filter(e=>empVerInactivos || empEsActivo(e)).length ? S.emp.filter(e=>empVerInactivos || empEsActivo(e)).flatMap(e=>{
               // Una fila POR CONDICIÓN. Sigue siendo la misma persona: el id
               // del empleado no cambia y las acciones operan sobre él.
               const conds = condicionesDe(e);
               return (conds.length?conds:[null]).map((cond, idxC)=>{
               const c=empCalc(e, cond);
               const inact=!empEsActivo(e);
-              const vis=empEsVisible(e);
               const vigente = cond && !cond.hasta;
               const sueldoTotDisplay = `S/ ${Math.round(c.sueldoTot).toLocaleString('es-PE')}`;
-              return `<tr style="${!vis?'opacity:.55':''}${!vigente&&cond?';background:#fafafa':''}">
+              return `<tr style="${inact?'opacity:.55':''}${!vigente&&cond?';background:#fafafa':''}">
                 <td style="${inact?'color:var(--c-muted)':''}">${e.nombre}
                   ${cond&&conds.length>1?`<span class="badge" style="font-size:9px;background:#ede9fe;color:#5b21b6">Cond. ${idxC+1}</span>`:''}
                   ${vigente&&conds.length>1?'<span class="badge b-free" style="font-size:9px">Vigente</span>':''}
                   ${(cond?cond.esLibre:empEsLibre(e))?'<span class="badge b-late" style="font-size:10px">Libre</span>':''}
                   ${inact?'<span class="badge b-miss" style="font-size:10px">Inactivo</span>':''}
-                  ${!vis?'<span class="badge" style="font-size:10px;background:#f1f5f9;color:#64748b">Oculto</span>':''}
                 </td>
                 <td><span class="badge ${(c.cond.tipo||empTipo(e))==='Cocina'?'b-vac':(c.cond.tipo||empTipo(e))==='Caja'?'':'b-extra'}">${c.cond.tipo||empTipo(e)}</span></td>
                 <td class="num">${money(c.cond.sueldoQuincenal)}</td>
@@ -7639,24 +7653,20 @@ RENDERERS.empleados = function(){
                 <td class="num">${money(c.sHoraCalc)}</td>
                 <td style="font-size:11px;white-space:nowrap">${cond?condEtiqueta(cond):(e.fechaIngreso?fmtFecha(e.fechaIngreso):'—')}</td>
                 <td style="font-size:11px;white-space:nowrap;color:var(--c-muted)">${c.antig}</td>
-                <td style="text-align:center">
-                  <label style="cursor:pointer" title="${vis?'Click para ocultar':'Click para mostrar'}">
-                    <input type="checkbox" ${vis?'checked':''} onchange="toggleVisibilidad('${e.id}')">
-                  </label>
-                </td>
                 <td style="white-space:nowrap">
                   <button class="btn-icon" onclick="empEdit('${e.id}')">✏️ Editar</button>
                   <button class="btn-icon${inact?'':' b-warn'}" onclick="empToggleActivo('${e.id}')" title="${inact?'Reactivar':'Inactivar'}">${inact?'✅ Reactivar':'🔕 Inactivar'}</button>
                   <button class="btn-icon del" onclick="empDel('${e.id}')">🗑️ Eliminar</button>
                 </td>
               </tr>`;});}).join('')
-            : `<tr><td colspan="16" class="empty">No hay empleados. Crea el primero arriba.</td></tr>`}
+            : `<tr><td colspan="15" class="empty">${S.emp.length ? 'No hay empleados activos. Marca «Mostrar inactivos» para verlos.' : 'No hay empleados. Crea el primero arriba.'}</td></tr>`}
           </tbody>
         </table>
       </div>
     </div>`;
 
   document.getElementById('empSave').onclick = empSave;
+  document.getElementById('empVerInact').onchange = (ev)=>{ empVerInactivos = ev.target.checked; RENDERERS.empleados(); };
   // ── Gestión de CONDICIONES del empleado en edición ──
   const zonaCond = document.getElementById('empCondZona');
   if(zonaCond && editEmpId){
@@ -7784,7 +7794,7 @@ function empSave(){
   }else{
     const id=uid();
     const cond = Object.assign({id:uid(), desde: fechaIngreso || COND_FECHA_BASE, hasta: fechaCese||null}, datosCond);
-    S.emp.push({id,nombre,documento:doc,tipo,esLibre,activo,sueldoQuincenal:sq,sueldoPlanilla:sp,sueldoHora:sh,afpComision,ajustePlanilla,horasCierre,fechaIngreso,visible:true,
+    S.emp.push({id,nombre,documento:doc,tipo,esLibre,activo,sueldoQuincenal:sq,sueldoPlanilla:sp,sueldoHora:sh,afpComision,ajustePlanilla,horasCierre,fechaIngreso,
       condiciones:[cond]});
     save(K.emp,S.emp);
     crearHorarioDefault(id); // genera las 7 filas de horario
@@ -7793,6 +7803,7 @@ function empSave(){
   }
   RENDERERS.empleados();
 }
+let empVerInactivos = false;   // filtro de la lista: por defecto solo activos
 window.empEdit = function(id){ editEmpId=id; editCondId=null; RENDERERS.empleados(); window.scrollTo({top:0,behavior:'smooth'}); };
 // Alterna el estado activo/inactivo del empleado sin borrar ningún dato histórico.
 window.empToggleActivo = function(id){
@@ -7856,6 +7867,11 @@ function empOptions(selected, includeInactive){
     .filter(empEsVisible)          // invisible employees never appear in dropdowns
     .map(e=>`<option value="${e.id}" ${e.id===selected?'selected':''}>${e.nombre}${!empEsActivo(e)?' (inactivo)':''}</option>`)
     .join('');
+}
+/* <option> de los empleados que salen en el período PER (activos + inactivos que trabajaron). */
+function empOptionsPeriodo(selected){
+  return empsParaPeriodo(PER.year, PER.month, PER.q)
+    .map(e=>`<option value="${e.id}" ${e.id===selected?'selected':''}>${e.nombre}${!empEsActivo(e)?' (inactivo)':''}</option>`).join('');
 }
 /* Helper: <option> solo de meseros visibles */
 /* Usada SOLO por el módulo Propinas. Toma el padrón de propMeseroPadron(),
@@ -9969,7 +9985,7 @@ function renderCalculo(serie){
   const titulo=`${MESES[PER.month-1]} ${PER.year} · ${PER.q==1?'1ª quincena (1-15)':'2ª quincena (16-fin)'}`;
   let html=`<div class="card" style="background:#fdeef1;border-color:#f6c4ce"><b>Periodo:</b> ${titulo}</div>`;
 
-  const emps = calcEmpSel? S.emp.filter(e=>e.id===calcEmpSel) : S.emp.filter(empEsVisible);
+  const emps = calcEmpSel? S.emp.filter(e=>e.id===calcEmpSel) : empsParaPeriodo(PER.year, PER.month, PER.q);
   /* AISLAMIENTO POR EMPLEADO: antes, si el cálculo de UN empleado lanzaba una
      excepción, el forEach se interrumpía y NINGÚN empleado llegaba a pintarse
      (pantalla en blanco). Por eso "Todos los empleados" fallaba mientras el
@@ -10204,7 +10220,7 @@ function renderConsolidado(serie){
   if(!out) return;   // el módulo aún no está montado
   if(!S.emp.length){ out.innerHTML=noEmpWarning(); return; }
   const erroresCons = [];   // empleados que no pudieron calcularse
-  _consolidado = S.emp.filter(empEsVisible).map(emp=>{
+  _consolidado = empsParaPeriodo(PER.year, PER.month, PER.q).map(emp=>{
     let r;
     try{
       r = calcQuincenaEmpleado(emp, PER.year, PER.month, PER.q);
@@ -10342,20 +10358,29 @@ let boletaEmpSel=null;
 RENDERERS.boleta = function(){
   const el=document.getElementById('page-boleta');
   if(!S.emp.length){ el.innerHTML=`<div class="page-head"><div><h1>🧾 Boleta por empleado</h1></div></div>`+noEmpWarning(); return; }
-  if(!boletaEmpSel || !S.emp.find(e=>e.id===boletaEmpSel && empEsVisible(e))){
-    boletaEmpSel = S.emp.filter(empEsVisible)[0]?.id || null;
-  }
+  { const lista = empsParaPeriodo(PER.year, PER.month, PER.q);
+    if(!boletaEmpSel || !lista.find(e=>e.id===boletaEmpSel)) boletaEmpSel = lista[0]?.id || null; }
   el.innerHTML=`
     <div class="page-head"><div><h1>🧾 Boleta por empleado</h1><p>Detalle desagregado del pago de la quincena para enviar a cada empleado.</p></div></div>
     <div class="card">
       <div class="toolbar">
         ${periodSelector('b')}
-        <div class="field"><label>Empleado</label><select id="bEmp">${empOptions(boletaEmpSel)}</select></div>
+        <div class="field"><label>Empleado</label><select id="bEmp">${empOptionsPeriodo(boletaEmpSel)}</select></div>
         <button class="btn btn-primary" id="bGen">Generar boleta</button>
       </div>
     </div>
     <div id="boletaOut"></div>`;
-  document.getElementById('bGen').onclick=()=>{ readPeriod('b'); boletaEmpSel=document.getElementById('bEmp').value; renderBoleta(); };
+  /* Al cambiar el período se rehace la lista: un inactivo solo está en los
+     períodos en que trabajó. Se conserva la selección si sigue disponible. */
+  const bRefrescarLista = ()=>{
+    readPeriod('b');
+    const actual = document.getElementById('bEmp').value;
+    const lista = empsParaPeriodo(PER.year, PER.month, PER.q);
+    boletaEmpSel = lista.find(e=>e.id===actual) ? actual : (lista[0]?.id || null);
+    document.getElementById('bEmp').innerHTML = empOptionsPeriodo(boletaEmpSel);
+  };
+  ['Mes','Anio','Q'].forEach(x=>{ const el=document.getElementById('b'+x); if(el) el.onchange = ()=>{ bRefrescarLista(); renderBoleta(); }; });
+  document.getElementById('bGen').onclick=()=>{ bRefrescarLista(); renderBoleta(); };
   document.getElementById('bEmp').onchange=(e)=>{ boletaEmpSel=e.target.value; readPeriod('b'); renderBoleta(); };
   renderBoleta();
 };
@@ -11422,7 +11447,7 @@ function adminImport(){
         esLibre:(r.esLibre===1||r.esLibre==='1'||r.esLibre===true||String(r.esLibre).toLowerCase()==='true'),
         activo:!(r.activo===0||r.activo==='0'||r.activo===false||String(r.activo).toLowerCase()==='false'),
         sueldoQuincenal:Number(r.sueldoQuincenal)||0, sueldoPlanilla:Number(r.sueldoPlanilla)||0, sueldoHora:Number(r.sueldoHora)||0,
-        afpComision:Number(r.afpComision)||0, ajustePlanilla:Number(r.ajustePlanilla)||0, horasCierre:Number(r.horasCierre)||0, fechaIngreso:String(r.fechaIngreso||'').trim(), visible:!(r.visible===0||r.visible==='0'||r.visible===false),
+        afpComision:Number(r.afpComision)||0, ajustePlanilla:Number(r.ajustePlanilla)||0, horasCierre:Number(r.horasCierre)||0, fechaIngreso:String(r.fechaIngreso||'').trim(),
         // Condiciones desde la fuente; si faltan, migrarCondiciones() las genera
         // a partir de los campos sueltos sin perder información.
         condiciones: (()=>{ try{ const a=JSON.parse(r.condiciones||'[]'); return Array.isArray(a)?a:[]; }catch(e){ return []; } })() }));
@@ -19825,7 +19850,7 @@ async function gsLoadFromSheets(domain='planilla', opts={}){
         esLibre:(r.esLibre===1||r.esLibre==='1'||r.esLibre===true||String(r.esLibre).toLowerCase()==='true'),
         activo:!(r.activo===0||r.activo==='0'||r.activo===false||String(r.activo).toLowerCase()==='false'),
         sueldoQuincenal:Number(r.sueldoQuincenal)||0, sueldoPlanilla:Number(r.sueldoPlanilla)||0, sueldoHora:Number(r.sueldoHora)||0,
-        afpComision:Number(r.afpComision)||0, ajustePlanilla:Number(r.ajustePlanilla)||0, horasCierre:Number(r.horasCierre)||0, fechaIngreso:String(r.fechaIngreso||'').trim(), visible:!(r.visible===0||r.visible==='0'||r.visible===false),
+        afpComision:Number(r.afpComision)||0, ajustePlanilla:Number(r.ajustePlanilla)||0, horasCierre:Number(r.horasCierre)||0, fechaIngreso:String(r.fechaIngreso||'').trim(),
         // Condiciones desde la fuente; si faltan, migrarCondiciones() las genera
         // a partir de los campos sueltos sin perder información.
         condiciones: (()=>{ try{ const a=JSON.parse(r.condiciones||'[]'); return Array.isArray(a)?a:[]; }catch(e){ return []; } })() }));
@@ -19929,7 +19954,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-21.1';
+const APP_VERSION = '2026-12-22.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
