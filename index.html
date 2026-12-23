@@ -7752,7 +7752,7 @@ RENDERERS.empleados = function(){
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>Nombre</th>${EMP_COLS.filter(k=>empColVisible(k.k)).map(k=>`<th${k.num?' class="num"':''}>${k.t}</th>`).join('')}
+            <th>Nombre</th>${EMP_COLS.filter(k=>empColVisible(k.k)).map(k=>`<th${k.num?' class="num"':''} style="white-space:normal;line-height:1.25;vertical-align:bottom;min-width:${k.num?118:100}px">${k.t}</th>`).join('')}
             <th>Acciones</th>
           </tr></thead>
           <tbody>
@@ -20164,7 +20164,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-23.1';
+const APP_VERSION = '2026-12-23.2';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
