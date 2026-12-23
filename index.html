@@ -7182,7 +7182,7 @@ const cotRefClave = t => vpdNormalizar(t).replace(/\s+/g,'');
 const COT_REF_RECETA = {
   'JARRA CAMU CAMU':     [['CAMU CAMU BOTELLA (1L)',5], ['CAMU CAMU BOTELLITA',1]],
   'JARRA EMOLIENTE':     [['EMOLIENTE BOTELLA (1L)',5], ['EMOLIENTE BOTELLITA',1]],
-  'JARRA CHICHA MORADA': [['CHICHA BOTELLA (1L)',5], ['CHICHA BOTELLA (2L)',10], ['CHICHA PREPARADA (LITROS)',1]],
+  'JARRA CHICHA MORADA': [['CHICHA BOTELLA (1L)',6], ['CHICHA BOTELLA (2L)',12], ['CHICHA PREPARADA (LITROS)',1]],
 };
 function cotRefBebidaId(nombre){
   const k = cotRefClave(nombre);
@@ -20172,7 +20172,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-23.4';
+const APP_VERSION = '2026-12-23.5';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
