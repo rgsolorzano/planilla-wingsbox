@@ -36,7 +36,7 @@
    de calcular la clave de la app. Así se prueba en Node contra la base real.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-export const VERSION = '2026-12-22.2';
+export const VERSION = '2026-12-23.1';
 
 /* ── Normalización: la MISMA que usa el comparador ───────────────────────── */
 const canonico = x => Array.isArray(x) ? x.map(canonico)
@@ -70,6 +70,7 @@ const vistaCondicion = c => JSON.stringify({
   desde: norm(c.desde), hasta: norm(c.hasta), tipo: String(c.tipo ?? ''), esLibre: sino(c.esLibre),
   sq: Number(c.sueldoQuincenal) || 0, sp: Number(c.sueldoPlanilla) || 0, sh: Number(c.sueldoHora) || 0,
   afp: Number(c.afpComision) || 0, aj: Number(c.ajustePlanilla) || 0, hc: Number(c.horasCierre) || 0,
+  tc: String(c.tipoContrato ?? ''), sb: Number(c.sueldoBruto) || 0, pm: Number(c.planillaMensual) || 0,
 });
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -274,6 +275,8 @@ export const HOJAS = {
           p_sueldo_quincenal: Number(c.sueldoQuincenal) || 0, p_sueldo_hora: Number(c.sueldoHora) || 0,
           p_sueldo_planilla: Number(c.sueldoPlanilla) || 0, p_afp_comision: Number(c.afpComision) || 0,
           p_ajuste_planilla: Number(c.ajustePlanilla) || 0, p_horas_cierre: Number(c.horasCierre) || 0,
+          p_tipo_contrato: c.tipoContrato || null, p_sueldo_bruto: Number(c.sueldoBruto) || 0,
+          p_planilla_mensual: Number(c.planillaMensual) || 0,
           p_version: ctx.versionCondicion(c.id) }),
           alGuardar: r => ctx.anotarCondicion(c.id, r) });
       return ops;

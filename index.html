@@ -1742,7 +1742,73 @@ function minutosDespuesSalidaProg(entradaReal, salidaReal, hor){
    conservan intactos como respaldo histórico y compatibilidad.
    ════════════════════════════════════════════════════════════════════════ */
 const COND_CAMPOS = ['tipo','sueldoQuincenal','sueldoPlanilla','sueldoHora',
-  'afpComision','ajustePlanilla','horasCierre','esLibre'];
+  'afpComision','ajustePlanilla','horasCierre','esLibre',
+  'tipoContrato','sueldoBruto','planillaMensual'];
+
+/* ═══ TIPO DE CONTRATO Y SUELDOS (23/12/2026) ═══════════════════════════════
+   Cada condición es de uno de tres tipos de contrato:
+     · 'Libre'    — cobra horas efectivas × sueldo por hora; sin sueldo fijo.
+     · 'Proceso'  — horario + sueldo mensual bruto, pagado por quincenas.
+     · 'Planilla' — horario + sueldo mensual con parte en planilla.
+   Campos EDITABLES: sueldoBruto (mensual bruto), planillaMensual (sueldo
+   planilla mensual), afpComision, ajustePlanilla, sueldoHora.
+   Todo lo demás se DERIVA (ver condPagos):
+     Proceso : mensual = bruto            · pago quinc. transf. = bruto / 2
+     Planilla: mensual = bruto + ajuste   · transf. mensual = bruto − planilla
+               pago quinc. planilla = (planilla − AFP) / 2
+               pago quinc. transf.  = (transf. mensual + ajuste) / 2
+   Los campos antiguos sueldoQuincenal (= planilla + transferencia quincenales)
+   y sueldoPlanilla (= pago quincenal planilla) se conservan como ESPEJO
+   derivado: el motor de cálculo y la base los siguen leyendo, y los períodos
+   anteriores dan exactamente lo mismo que antes. horasCierre queda solo como
+   histórico: ya no se usa. */
+const TIPOS_CONTRATO = ['Libre','Proceso','Planilla'];
+const TIPO_CONTRATO_ETIQ = { Libre:'Libre', Proceso:'Con horario · en proceso', Planilla:'Con horario · en planilla' };
+const r2 = n => Math.round((Number(n)||0)*100)/100;
+/* Reglas de pago nuevas (transferencia negativa → planilla, ingreso diferido):
+   rigen desde la quincena que EMPIEZA en esta fecha; antes, como siempre. */
+const REGLAS_PAGO_NUEVAS_DESDE = '2026-12-16';
+
+/* Deriva los campos nuevos de una condición ANTIGUA (idempotente: no toca la
+   que ya los tiene). bruto = 2×quincenal + AFP − ajuste; planilla mensual =
+   2×planilla + AFP; con sueldo planilla > 0 es 'Planilla', si no 'Proceso'. */
+function condNormalizar(c){
+  if(!c || TIPOS_CONTRATO.includes(c.tipoContrato)) return c;
+  const q=Number(c.sueldoQuincenal)||0, sp=Number(c.sueldoPlanilla)||0,
+        afp=Number(c.afpComision)||0, aj=Number(c.ajustePlanilla)||0;
+  if(c.esLibre === true){ c.tipoContrato='Libre'; c.sueldoBruto=0; c.planillaMensual=0; }
+  else if(sp > 0){ c.tipoContrato='Planilla'; c.sueldoBruto=r2(2*q+afp-aj); c.planillaMensual=r2(2*sp+afp); }
+  else { c.tipoContrato='Proceso'; c.sueldoBruto=r2(2*q); c.planillaMensual=0; }
+  return c;
+}
+/* Importes derivados de una condición. horasSem: horas programadas por semana. */
+function condPagos(c, horasSem){
+  condNormalizar(c);
+  const tipo = c && c.tipoContrato;
+  const bruto = Number(c&&c.sueldoBruto)||0, plan = Number(c&&c.planillaMensual)||0;
+  const afp = Number(c&&c.afpComision)||0, aj = Number(c&&c.ajustePlanilla)||0;
+  let mensual=0, transfMensual=0, planQ=0, transfQ=0;
+  if(tipo==='Proceso'){ mensual=bruto; transfMensual=bruto; transfQ=bruto/2; }
+  else if(tipo==='Planilla'){
+    mensual=bruto+aj; transfMensual=bruto-plan;
+    planQ=(plan-afp)/2; transfQ=(transfMensual+aj)/2;
+  }
+  const hs = Number(horasSem)||0;
+  return { tipo, bruto, ajuste: tipo==='Planilla'?aj:0, planilla: tipo==='Planilla'?plan:0, afp: tipo==='Planilla'?afp:0,
+           mensual, transfMensual, planQ, transfQ, baseQ: planQ+transfQ,
+           horaCalc: (tipo!=='Libre' && hs>0) ? bruto/(hs*4) : 0 };
+}
+/* Escribe en la condición los espejos derivados y la modalidad libre. */
+function condRecalcular(c){
+  condNormalizar(c);
+  c.esLibre = c.tipoContrato==='Libre';
+  const p = condPagos(c);
+  c.sueldoQuincenal = r2(p.baseQ);
+  c.sueldoPlanilla  = r2(p.planQ);
+  if(c.tipoContrato!=='Planilla'){ c.planillaMensual = 0; c.afpComision = 0; c.ajustePlanilla = 0; }
+  if(c.tipoContrato==='Libre'){ c.sueldoBruto = 0; }
+  return c;
+}
 const COND_FECHA_BASE = '2022-01-01';   // ingreso por defecto en la migración
 
 // Migración idempotente: un empleado sin condiciones obtiene una a partir de
@@ -1763,6 +1829,7 @@ function migrarCondiciones(){
 function condicionesDe(emp){
   if(!emp) return [];
   const cs = Array.isArray(emp.condiciones) ? emp.condiciones.slice() : [];
+  cs.forEach(condNormalizar);     // condiciones antiguas: deriva el tipo de contrato y los sueldos nuevos
   return cs.sort((a,b)=> String(a.desde||'').localeCompare(String(b.desde||'')));
 }
 /* Condición vigente en una fecha: desde <= fecha <= hasta (hasta inclusivo);
@@ -2281,7 +2348,7 @@ function calcQuincenaEmpleado(emp, year, month, q){
   const r = segs.length > 1
     ? calcQuincenaMultiCondicion(emp, year, month, q, segs)
     : calcQuincenaBase(emp, year, month, q);
-  return aplicarAcumulacionTardanzas(emp, r);
+  return aplicarIngresoDiferido(emp, aplicarAcumulacionTardanzas(emp, r), year, month, q);
 }
 /* Suma los resultados de cada tramo conservando una única identidad de
    empleado. El sueldo base de cada condición se prorratea por los días de
@@ -2319,6 +2386,65 @@ function calcQuincenaMultiCondicion(emp, year, month, q, segs){
     multiCondicion: true, parciales   // cada boleta puede emitirse por tramo
   };
 }
+/* ── REPARTO PLANILLA / TRANSFERENCIA ─────────────────────────────────────
+   SUELDO PLANILLA   = pago quincenal planilla.
+   SUELDO TRANSFER   = total a pagar − sueldo planilla
+                     (= pago quincenal transferencia − descuentos + pagos extra).
+   Desde REGLAS_PAGO_NUEVAS_DESDE, si la transferencia sale NEGATIVA (los
+   descuentos exceden lo disponible) queda en 0 y la diferencia se resta del
+   sueldo planilla. El total a pagar no cambia. */
+function repartoPago(r, year, month, q){
+  let planilla = Number(r && r.sueldoPlanilla) || 0;
+  let transfer = (Number(r && r.totalPagar) || 0) - planilla;
+  const ini = rangoQuincena(year, month, q)[0];
+  if(ini >= REGLAS_PAGO_NUEVAS_DESDE && transfer < 0){ planilla += transfer; transfer = 0; }
+  return { sueldoPlanilla: planilla, sueldoTransfer: transfer };
+}
+/* ── INGRESO A MITAD DE QUINCENA (desde REGLAS_PAGO_NUEVAS_DESDE) ──────────
+   Un empleado con horario que ENTRA (primera condición) después del inicio de
+   una quincena cobra los días trabajados desde el ingreso por horas efectivas
+   × sueldo por hora, pero ese pago NO se hace en esa quincena: se suma al de
+   la quincena siguiente (ej.: ingresa el 28/11 → las horas del 28 al 30 se
+   pagan el 15/12 junto con la 1ª quincena de diciembre). */
+function condEsIngresoDiferible(emp, cond, fechasQ){
+  if(!emp || !cond || cond.esLibre===true) return false;
+  if(!fechasQ || !fechasQ.length || fechasQ[0] < REGLAS_PAGO_NUEVAS_DESDE) return false;
+  const primera = condicionesDe(emp)[0];
+  if(!primera || primera.id !== cond.id) return false;      // solo el INGRESO, no un cambio de condición
+  return condQuincenaIncompleta(cond, fechasQ) === 'ingreso';
+}
+/* Quincena anterior a (year, month, q). */
+function quincenaAnterior(year, month, q){
+  if(q===2) return { year, month, q:1 };
+  return month===1 ? { year:year-1, month:12, q:2 } : { year, month:month-1, q:2 };
+}
+/* Lo diferido de la quincena ANTERIOR (su liquidación neta: horas trabajadas
+   desde el ingreso, con lo demás que hubiera en ese tramo) y que se paga en
+   esta. Se obtiene del propio cálculo de esa quincena (calcQuincenaBase no
+   suma lo diferido, así que no hay recursión). */
+function ingresoDiferidoPrevio(emp, year, month, q){
+  const a = quincenaAnterior(year, month, q);
+  const fechasA = rangoQuincena(a.year, a.month, a.q);
+  const c0 = condicionesDe(emp)[0];
+  if(!condEsIngresoDiferible(emp, c0, fechasA)) return null;
+  const rPrev = calcQuincenaBase(emp, a.year, a.month, a.q);
+  return rPrev && rPrev.ingresoDiferido ? rPrev.ingresoDiferido : null;
+}
+/* Punto único de entrada (junto a la acumulación de tardanzas): suma al pago
+   de esta quincena lo diferido de la anterior. */
+function aplicarIngresoDiferido(emp, r, year, month, q){
+  if(!r) return r;
+  const d = ingresoDiferidoPrevio(emp, year, month, q);
+  if(!d || !d.monto) return r;
+  r.payments = (r.payments||[]).concat([{ fecha:null, tipo:'horasIngreso',
+    descripcion:`Ingreso a mitad de quincena: ${fmtFecha(d.desde)} al ${fmtFecha(d.hasta)} (${d.horas}h trabajadas)`,
+    monto:d.monto, meta:{horas:d.horas} }]);
+  r.pagoIngreso = d.monto; r.horasIngreso = d.horas;
+  r.totalPagos = (Number(r.totalPagos)||0) + d.monto;
+  r.totalPagar = (Number(r.totalPagar)||0) + d.monto;
+  return r;
+}
+
 /* ── QUINCENA INCOMPLETA PARA UNA CONDICIÓN ───────────────────────────────
    Una condición NO cubre la quincena completa cuando:
      · su INGRESO cae dentro de la quincena y no es día 1 ni 16 (punto 12), o
@@ -2532,7 +2658,17 @@ function calcQuincenaBase(emp, year, month, q, fechasSeg, condSeg){
     const liqP = construirLiquidacion({base:0, bonoPuntualidad:0, esLibre:true});
     console.log('[Planilla] '+emp.nombre+' '+month+'/'+year+' Q'+q+
       ': quincena incompleta por '+motivoParcial+' → pago por horas ('+tot.horasEf+'h × '+shP+').');
-    return { dias, tot, base:0, totalPagar:liqP.totalPagar, esLibre:false,
+    /* INGRESO A MITAD DE QUINCENA con las reglas nuevas: NADA se paga en esta
+       quincena; su liquidación neta se informa en `ingresoDiferido` y se suma
+       al pago de la quincena siguiente. */
+    let ingresoDiferido = null;
+    if(condEsIngresoDiferible(emp, condRef, fechasQ)){
+      ingresoDiferido = { desde:String(condRef.desde), hasta:fechasQ[fechasQ.length-1],
+                          horas:tot.horasEf, monto:liqP.totalPagar };
+      liqP.payments = []; liqP.discounts = [];
+      liqP.totalPagos = 0; liqP.totalDescuentos = 0; liqP.totalPagar = 0;
+    }
+    return { dias, tot, base:0, totalPagar:liqP.totalPagar, esLibre:false, ingresoDiferido,
              pagoPorHoras:true, motivoParcial, sueldoHora:shP, libreSinSueldoHora:sinSH,
              condicion: condRef0 || null,
              sueldoPlanilla: (Number(empQ.sueldoPlanilla)||0) * (diasTramo/totalDiasQ),
@@ -7567,39 +7703,34 @@ RENDERERS.empleados = function(){
   const empCalc = (e, cond) => {
     const condReal    = cond || condicionActual(e);          // condición real, si existe
     const c           = condReal || e;                       // respaldo: campos sueltos
-    const afp         = Number(c.afpComision)||0;
-    const ajuste      = Number(c.ajustePlanilla)||0;
-    const hCierre     = Number(c.horasCierre)||0;
-    const sueldoTot   = (c.sueldoQuincenal||0)*2 + afp;
     // El horario se consulta por (empleado + condición). Sin condición real
     // se omite el filtro, conservando el comportamiento anterior.
     const horasSem    = empHorasSemanales(e.id, condReal ? condReal.id : null);
-    const horasTot    = horasSem + hCierre;
-    const sHoraCalc   = horasTot>0 ? (sueldoTot - ajuste)/(horasTot*4) : 0;
+    const p           = condPagos(c, horasSem);               // importes derivados del contrato
     const antig       = calcAntiguedad(c.desde||e.fechaIngreso, c.hasta||null);
-    return { afp, ajuste, hCierre, sueldoTot, horasSem, horasTot, sHoraCalc, antig, cond:c };
+    return { p, horasSem, antig, cond:c };
   };
 
   el.innerHTML = `
-    <div class="page-head"><div><h1>👥 Empleados</h1><p>Crea, edita y elimina al personal. Cada empleado tiene sueldo quincenal, sueldo planilla y sueldo por hora.</p></div></div>
+    <div class="page-head"><div><h1>👥 Empleados</h1><p>Crea, edita y elimina al personal. Cada empleado tiene un tipo de contrato (libre, en proceso o en planilla) que define cómo se calcula su sueldo.</p></div></div>
     <div class="card">
       <h2 id="empFormTitle">Nuevo empleado</h2>
       <div class="form-grid">
         <div class="field"><label>Nombre *</label><input id="empNombre" placeholder="Nombre completo"></div>
         <div class="field"><label>Documento / Código *</label><input id="empDoc" placeholder="DNI o código interno"></div>
         <div class="field"><label>Tipo de empleado *</label><select id="empTipo">${TIPOS_EMP.map(t=>`<option>${t}</option>`).join('')}</select></div>
-        <div class="field"><label>Sueldo quincenal *</label><input id="empSueldoQ" type="number" min="0" step="0.01" placeholder="0.00"></div>
-        <div class="field"><label>Sueldo planilla *</label><input id="empSueldoP" type="number" min="0" step="0.01" placeholder="0.00"></div>
+        <div class="field"><label>Tipo de contrato *</label><select id="empContrato">${TIPOS_CONTRATO.map(t=>`<option value="${t}">${TIPO_CONTRATO_ETIQ[t]}</option>`).join('')}</select></div>
+        <div class="field" data-contrato="Proceso Planilla"><label>Sueldo mensual bruto *</label><input id="empBruto" type="number" min="0" step="0.01" placeholder="0.00"></div>
+        <div class="field" data-contrato="Planilla"><label>Sueldo planilla (mensual) *</label><input id="empSueldoP" type="number" min="0" step="0.01" placeholder="0.00"></div>
+        <div class="field" data-contrato="Planilla"><label>AFP + comisión</label><input id="empAFP" type="number" min="0" step="0.01" placeholder="0.00"></div>
+        <div class="field" data-contrato="Planilla"><label>Ajuste por planilla</label><input id="empAjuste" type="number" min="0" step="0.01" placeholder="0.00"></div>
         <div class="field"><label>Sueldo por hora *</label><input id="empSueldoH" type="number" min="0" step="0.01" placeholder="0.00"></div>
-        <div class="field"><label>AFP + comisión</label><input id="empAFP" type="number" min="0" step="0.01" placeholder="0.00"></div>
-        <div class="field"><label>Ajuste por planilla</label><input id="empAjuste" type="number" min="0" step="0.01" placeholder="0.00"></div>
-        <div class="field"><label>Horas cierre</label><input id="empHorasCierre" type="number" min="0" step="0.5" placeholder="0"></div>
         <div class="field"><label>Fecha de ingreso</label><input id="empFechaIngreso" type="date" placeholder="yyyy-mm-dd"></div>
         <div class="field"><label>Fecha de cese</label><input id="empFechaCese" type="date" placeholder="yyyy-mm-dd" title="Vacío = condición vigente indefinidamente"></div>
-        <div class="field"><label>Modalidad</label><label class="pill" style="margin-top:2px"><input type="checkbox" id="empEsLibre"> Empleado libre (cobra por horas)</label></div>
         <div class="field"><label>Estado</label><label class="pill" style="margin-top:2px"><input type="checkbox" id="empActivo" checked> Activo</label></div>
       </div>
-      <p class="hint" style="margin-top:0">Un <b>empleado libre</b> no cobra sueldo quincenal: su pago es las horas trabajadas de cada día × sueldo por hora. Requiere sueldo por hora.</p>
+      <p class="hint" style="margin-top:0"><b>Libre</b>: cobra las horas trabajadas × sueldo por hora (sin horario ni sueldo fijo). <b>En proceso</b>: horario y sueldo mensual bruto, pagado por quincenas. <b>En planilla</b>: igual, con sueldo planilla, AFP y ajuste.</p>
+      <div id="empPreview" class="hint" style="margin-top:0"></div>
       <div class="actions">
         <div id="empCondZona" style="display:contents"></div>
         <button class="btn btn-primary" id="empSave">Guardar</button>
@@ -7608,7 +7739,12 @@ RENDERERS.empleados = function(){
     </div>
     <div class="card">
       <h2>Lista de empleados (${S.emp.filter(e=>empFilasLista(e).length).length})</h2>
-      <div class="toolbar" style="margin-bottom:8px">
+      <div class="toolbar" style="margin-bottom:8px;position:relative">
+        <button class="btn btn-ghost" id="empColsBtn" type="button">⚙ Columnas</button>
+        <div id="empColsPanel" class="card" style="display:none;position:absolute;top:100%;left:0;z-index:30;min-width:280px;padding:10px 14px;box-shadow:0 8px 24px rgba(0,0,0,.18)">
+          ${EMP_COLS.map(k=>`<label style="display:block;margin:4px 0;cursor:pointer"><input type="checkbox" class="empColChk" data-k="${k.k}" ${empColVisible(k.k)?'checked':''}> ${k.t}</label>`).join('')}
+          <button class="btn btn-ghost btn-sm" id="empColsReset" type="button" style="margin-top:6px">Restablecer</button>
+        </div>
         <label class="pill"><input type="checkbox" id="empVerInact" ${empVerInactivos?'checked':''}> Mostrar inactivos${S.emp.some(e=>!empEsActivo(e)) ? ` (${S.emp.filter(e=>!empEsActivo(e)).length})` : ''}</label>
         <label class="pill"><input type="checkbox" id="empVerNoVig" ${empVerNoVigentes?'checked':''}> Mostrar no vigentes${(()=>{ const n=S.emp.filter(e=>empVerInactivos||empEsActivo(e)).reduce((a,e)=>{ const cs=condicionesDe(e); return a+cs.filter(c=>!empCondVigenteLista(cs,c)).length; },0); return n?` (${n})`:''; })()}</label>
         <span class="hint" style="margin:0">Un empleado inactivo no aparece en listas, cuadrante ni propinas; «no vigente» = condición con fecha de cese (si solo hay una, se considera vigente). En Consolidado, Cálculo y Boletas solo sale en los períodos en que trabajó.</span>
@@ -7616,12 +7752,7 @@ RENDERERS.empleados = function(){
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>Nombre</th><th>Tipo</th>
-            <th class="num">S. Quincenal</th><th class="num">S. Planilla</th>
-            <th class="num">AFP+com.</th><th class="num">Ajuste</th><th class="num">S. Total</th>
-            <th class="num">H. cierre</th><th class="num">H. semana</th><th class="num">H. total</th>
-            <th class="num">S./hora</th><th class="num">S./h calc</th>
-            <th>F. Ingreso</th><th>Antigüedad</th>
+            <th>Nombre</th>${EMP_COLS.filter(k=>empColVisible(k.k)).map(k=>`<th${k.num?' class="num"':''}>${k.t}</th>`).join('')}
             <th>Acciones</th>
           </tr></thead>
           <tbody>
@@ -7634,7 +7765,6 @@ RENDERERS.empleados = function(){
               const c=empCalc(e, cond);
               const inact=!empEsActivo(e);
               const vigente = cond && !cond.hasta;
-              const sueldoTotDisplay = `S/ ${Math.round(c.sueldoTot).toLocaleString('es-PE')}`;
               return `<tr style="${inact?'opacity:.55':''}${!vigente&&cond?';background:#fafafa':''}">
                 <td style="${inact?'color:var(--c-muted)':''}">${e.nombre}
                   ${cond&&conds.length>1?`<span class="badge" style="font-size:9px;background:#ede9fe;color:#5b21b6">Cond. ${idxC+1}</span>`:''}
@@ -7642,26 +7772,14 @@ RENDERERS.empleados = function(){
                   ${(cond?cond.esLibre:empEsLibre(e))?'<span class="badge b-late" style="font-size:10px">Libre</span>':''}
                   ${inact?'<span class="badge b-miss" style="font-size:10px">Inactivo</span>':''}
                 </td>
-                <td><span class="badge ${(c.cond.tipo||empTipo(e))==='Cocina'?'b-vac':(c.cond.tipo||empTipo(e))==='Caja'?'':'b-extra'}">${c.cond.tipo||empTipo(e)}</span></td>
-                <td class="num">${money(c.cond.sueldoQuincenal)}</td>
-                <td class="num">${money(c.cond.sueldoPlanilla)}</td>
-                <td class="num">${money(c.afp)}</td>
-                <td class="num">${c.ajuste?money(c.ajuste):'—'}</td>
-                <td class="num"><b>${sueldoTotDisplay}</b></td>
-                <td class="num">${c.hCierre||'—'}</td>
-                <td class="num">${c.horasSem}</td>
-                <td class="num"><b>${c.horasTot}</b></td>
-                <td class="num">${money(c.cond.sueldoHora)}</td>
-                <td class="num">${money(c.sHoraCalc)}</td>
-                <td style="font-size:11px;white-space:nowrap">${cond?condEtiqueta(cond):(e.fechaIngreso?fmtFecha(e.fechaIngreso):'—')}</td>
-                <td style="font-size:11px;white-space:nowrap;color:var(--c-muted)">${c.antig}</td>
+                ${EMP_COLS.filter(k=>empColVisible(k.k)).map(k=>k.celda(e, cond, c)).join('')}
                 <td style="white-space:nowrap">
                   <button class="btn-icon" onclick="empEdit('${e.id}')">✏️ Editar</button>
                   <button class="btn-icon${inact?'':' b-warn'}" onclick="empToggleActivo('${e.id}')" title="${inact?'Reactivar':'Inactivar'}">${inact?'✅ Reactivar':'🔕 Inactivar'}</button>
                   <button class="btn-icon del" onclick="empDel('${e.id}')">🗑️ Eliminar</button>
                 </td>
               </tr>`;});}).join('')
-            : `<tr><td colspan="15" class="empty">${S.emp.length ? 'No hay empleados con estos filtros. Marca «Mostrar inactivos» o «Mostrar no vigentes» para ver más.' : 'No hay empleados. Crea el primero arriba.'}</td></tr>`}
+            : `<tr><td colspan="${2+EMP_COLS.filter(k=>empColVisible(k.k)).length}" class="empty">${S.emp.length ? 'No hay empleados con estos filtros. Marca «Mostrar inactivos» o «Mostrar no vigentes» para ver más.' : 'No hay empleados. Crea el primero arriba.'}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -7669,6 +7787,10 @@ RENDERERS.empleados = function(){
 
   document.getElementById('empSave').onclick = empSave;
   document.getElementById('empVerInact').onchange = (ev)=>{ empVerInactivos = ev.target.checked; RENDERERS.empleados(); };
+  document.getElementById('empColsBtn').onclick = ()=>{ const pn=document.getElementById('empColsPanel'); pn.style.display = pn.style.display==='none' ? 'block' : 'none'; };
+  document.querySelectorAll('.empColChk').forEach(ch=>{ ch.onchange = ()=>{ empColSet(ch.dataset.k, ch.checked); RENDERERS.empleados(); document.getElementById('empColsPanel').style.display='block'; }; });
+  document.getElementById('empColsReset').onclick = ()=>{ empColsReset(); RENDERERS.empleados(); };
+  empFormInit();
   document.getElementById('empVerNoVig').onchange = (ev)=>{ empVerNoVigentes = ev.target.checked; RENDERERS.empleados(); };
   // ── Gestión de CONDICIONES del empleado en edición ──
   const zonaCond = document.getElementById('empCondZona');
@@ -7714,62 +7836,63 @@ function empCargarCondicionEnForm(e){
   if(!e) return;
   const conds = condicionesDe(e);
   const set=(id,v)=>{ const el=document.getElementById(id); if(el) el.value=(v===null||v===undefined)?'':v; };
+  const fin = ()=>{ empFormActualizar(); };
   if(editCondId==='__nueva__'){
     // Condición nueva: campos en blanco y fecha sugerida tras el último cese.
     const ult = conds[conds.length-1];
-    ['empSueldoQ','empSueldoP','empSueldoH','empAFP','empAjuste','empHorasCierre'].forEach(id=>set(id,''));
+    ['empBruto','empSueldoP','empSueldoH','empAFP','empAjuste'].forEach(id=>set(id,''));
     set('empFechaIngreso', ult && ult.hasta ? fechaMasDias(ult.hasta,1) : fechaHoy());
     set('empFechaCese','');
     const t=document.getElementById('empTipo'); if(t) t.value = empTipo(e);
-    const l=document.getElementById('empEsLibre'); if(l) l.checked = false;
-    return;
+    set('empContrato','Proceso');
+    fin(); return;
   }
-  const c = conds.find(x=>x.id===editCondId) || condicionActual(e);
-  if(!c){   // sin condiciones (dato legado): se usan los campos sueltos
-    set('empSueldoQ',e.sueldoQuincenal); set('empSueldoP',e.sueldoPlanilla); set('empSueldoH',e.sueldoHora);
-    set('empAFP',e.afpComision); set('empAjuste',e.ajustePlanilla); set('empHorasCierre',e.horasCierre);
-    set('empFechaIngreso',e.fechaIngreso||''); set('empFechaCese','');
-    const t=document.getElementById('empTipo'); if(t) t.value=empTipo(e);
-    const l=document.getElementById('empEsLibre'); if(l) l.checked=empEsLibre(e);
-    return;
-  }
-  // TODOS los campos laborales provienen de la condición seleccionada.
-  set('empSueldoQ',   c.sueldoQuincenal);
-  set('empSueldoP',   c.sueldoPlanilla);
+  const c0 = conds.find(x=>x.id===editCondId) || condicionActual(e);
+  // Sin condiciones (dato legado): se usan los campos sueltos del empleado.
+  const c = c0 || condNormalizar(Object.assign({}, e));
+  set('empContrato', c.tipoContrato);
+  set('empBruto',     c.sueldoBruto);
+  set('empSueldoP',   c.planillaMensual);
   set('empSueldoH',   c.sueldoHora);
   set('empAFP',       c.afpComision);
   set('empAjuste',    c.ajustePlanilla);
-  set('empHorasCierre', c.horasCierre);
-  set('empFechaIngreso', c.desde||'');
-  set('empFechaCese',    c.hasta||'');
+  set('empFechaIngreso', c0 ? (c0.desde||'') : (e.fechaIngreso||''));
+  set('empFechaCese',    c0 ? (c0.hasta||'') : '');
   const t=document.getElementById('empTipo');
   if(t) t.value = c.tipo || empTipo(e);
-  const l=document.getElementById('empEsLibre');
-  if(l) l.checked = !!c.esLibre;
+  fin();
 }
 
 function empSave(){
   const nombre=empNombre.value.trim(), doc=empDoc.value.trim();
   const tipo=document.getElementById('empTipo').value;
-  const esLibre=document.getElementById('empEsLibre').checked;
+  const tipoContrato=empContratoForm();
+  const esLibre = tipoContrato==='Libre';
   const activo=document.getElementById('empActivo').checked;
-  const sq=parseFloat(empSueldoQ.value), sp=parseFloat(empSueldoP.value), sh=parseFloat(empSueldoH.value);
-  const afpComision=parseFloat(document.getElementById('empAFP').value)||0;
-  const ajustePlanilla=parseFloat(document.getElementById('empAjuste').value)||0;
-  const horasCierre=parseFloat(document.getElementById('empHorasCierre').value)||0;
+  const nv = id => parseFloat((document.getElementById(id)||{}).value);
+  const sueldoBruto = esLibre ? 0 : nv('empBruto');
+  const planillaMensual = tipoContrato==='Planilla' ? nv('empSueldoP') : 0;
+  const sh = nv('empSueldoH');
+  const afpComision = tipoContrato==='Planilla' ? (nv('empAFP')||0) : 0;
+  const ajustePlanilla = tipoContrato==='Planilla' ? (nv('empAjuste')||0) : 0;
   const fechaIngreso=document.getElementById('empFechaIngreso').value||'';
   const fechaCese=(document.getElementById('empFechaCese')||{}).value||'';
   // validación de campos obligatorios
   let ok=true;
   [['empNombre',nombre],['empDoc',doc]].forEach(([id,v])=>{ const f=document.getElementById(id); f.classList.toggle('invalid',!v); if(!v)ok=false; });
-  ['empSueldoQ','empSueldoP','empSueldoH'].forEach((id)=>{ const f=document.getElementById(id); const bad=isNaN(parseFloat(f.value)); f.classList.toggle('invalid',bad); if(bad)ok=false; });
+  const oblig = ['empSueldoH'];
+  if(!esLibre) oblig.push('empBruto');
+  if(tipoContrato==='Planilla') oblig.push('empSueldoP');
+  ['empBruto','empSueldoP','empSueldoH'].forEach(id=>document.getElementById(id).classList.remove('invalid'));
+  oblig.forEach(id=>{ const f=document.getElementById(id); const bad=isNaN(parseFloat(f.value)); f.classList.toggle('invalid',bad); if(bad)ok=false; });
   if(!ok){ toast('Completa todos los campos obligatorios','error'); return; }
   // Para empleados libres, el sueldo por hora es obligatorio y debe ser > 0
   if(esLibre && !(sh>0)){ document.getElementById('empSueldoH').classList.add('invalid'); toast('Un empleado libre requiere un sueldo por hora mayor a 0','error'); return; }
+  if(tipoContrato==='Planilla' && planillaMensual > sueldoBruto){ document.getElementById('empSueldoP').classList.add('invalid'); toast('El sueldo planilla no puede superar el sueldo mensual bruto','error'); return; }
 
-  // Datos laborales que forman la CONDICIÓN
-  const datosCond = {tipo,esLibre,sueldoQuincenal:sq,sueldoPlanilla:sp,sueldoHora:sh,
-                     afpComision,ajustePlanilla,horasCierre};
+  // Datos laborales que forman la CONDICIÓN. Los espejos (sueldoQuincenal y
+  // sueldoPlanilla por quincena) se derivan en condRecalcular().
+  const datosCond = condRecalcular({tipo,tipoContrato,esLibre,sueldoBruto,planillaMensual,sueldoHora:sh,afpComision,ajustePlanilla});
   if(editEmpId){
     const e=S.emp.find(x=>x.id===editEmpId);
     migrarCondiciones();
@@ -7797,14 +7920,75 @@ function empSave(){
   }else{
     const id=uid();
     const cond = Object.assign({id:uid(), desde: fechaIngreso || COND_FECHA_BASE, hasta: fechaCese||null}, datosCond);
-    S.emp.push({id,nombre,documento:doc,tipo,esLibre,activo,sueldoQuincenal:sq,sueldoPlanilla:sp,sueldoHora:sh,afpComision,ajustePlanilla,horasCierre,fechaIngreso,
-      condiciones:[cond]});
+    S.emp.push(Object.assign({id,nombre,documento:doc,activo,fechaIngreso,condiciones:[cond]},
+      (()=>{ const o={}; COND_CAMPOS.forEach(k=>o[k]=datosCond[k]); return o; })()));
     save(K.emp,S.emp);
     crearHorarioDefault(id); // genera las 7 filas de horario
     toast('Empleado creado','success');
     syncEmpleados(); syncHorarios();
   }
   RENDERERS.empleados();
+}
+/* ── COLUMNAS DE LA LISTA DE EMPLEADOS ─────────────────────────────────────
+   Se pueden mostrar u ocultar desde «Columnas». Por defecto solo se ven las
+   marcadas def:true; el resto empieza oculto. La elección se recuerda en este
+   navegador (localStorage, opcional: si falla se usan los valores por defecto).
+   Nombre y Acciones siempre se muestran. */
+const N_ = (v)=> `<td class="num">${v}</td>`;
+const NA_ = '<span style="color:var(--c-muted)">—</span>';
+const EMP_COLS = [
+  { k:'tipo', t:'Tipo de empleado', def:true, celda:(e,cond,c)=>{ const t=c.cond.tipo||empTipo(e); return `<td><span class="badge ${t==='Cocina'?'b-vac':t==='Caja'?'':'b-extra'}">${t}</span></td>`; } },
+  { k:'contrato', t:'Tipo de contrato', def:true, celda:(e,cond,c)=>`<td style="white-space:nowrap">${({Libre:'Libre',Proceso:'En proceso',Planilla:'En planilla'})[c.p.tipo]||'—'}</td>` },
+  { k:'bruto', t:'Sueldo bruto', def:true, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Libre'?NA_:money(c.p.bruto)) },
+  { k:'ajuste', t:'Ajuste por planilla', def:true, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Planilla'?money(c.p.ajuste):NA_) },
+  { k:'planilla', t:'Sueldo planilla', def:true, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Planilla'?money(c.p.planilla):NA_) },
+  { k:'transf', t:'Sueldo transferencia', def:true, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Libre'?NA_:money(c.p.transfMensual)) },
+  { k:'pqPlan', t:'Pago quincenal planilla', def:true, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Planilla'?money(c.p.planQ):NA_) },
+  { k:'pqTransf', t:'Pago quincenal transferencia', def:true, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Libre'?'<small style="color:var(--c-muted)">según horas</small>':money(c.p.transfQ)) },
+  { k:'hTotal', t:'H. total', def:true, num:true, celda:(e,cond,c)=>N_(`<b>${c.horasSem}</b>`) },
+  { k:'sHora', t:'Sueldo por hora', def:true, num:true, celda:(e,cond,c)=>N_(money(c.cond.sueldoHora)) },
+  { k:'fIngreso', t:'F. ingreso', def:true, celda:(e,cond)=>`<td style="font-size:11px;white-space:nowrap">${cond?condEtiqueta(cond):(e.fechaIngreso?fmtFecha(e.fechaIngreso)+' → Actualidad':'—')}</td>` },
+  { k:'antig', t:'Antigüedad', def:true, celda:(e,cond,c)=>`<td style="font-size:11px;white-space:nowrap;color:var(--c-muted)">${c.antig}</td>` },
+  // Ocultas por defecto
+  { k:'afp', t:'AFP + comisión', def:false, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Planilla'?money(c.p.afp):NA_) },
+  { k:'mensual', t:'Sueldo mensual (bruto + ajuste)', def:false, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Libre'?NA_:money(c.p.mensual)) },
+  { k:'sHoraCalc', t:'Sueldo por hora calculado', def:false, num:true, celda:(e,cond,c)=>N_(c.p.tipo==='Libre'?NA_:money(c.p.horaCalc)) },
+];
+const EMP_COLS_KEY = 'pl_empCols';
+function empColsLeer(){ try{ return JSON.parse(localStorage.getItem(EMP_COLS_KEY)||'{}')||{}; }catch(e){ return {}; } }
+function empColVisible(k){
+  const g = empColsLeer();
+  return (k in g) ? !!g[k] : !!(EMP_COLS.find(c=>c.k===k)||{}).def;
+}
+function empColSet(k, v){ try{ const g=empColsLeer(); g[k]=!!v; localStorage.setItem(EMP_COLS_KEY, JSON.stringify(g)); }catch(e){} }
+function empColsReset(){ try{ localStorage.removeItem(EMP_COLS_KEY); }catch(e){} }
+
+/* Formulario: muestra solo los campos que corresponden al tipo de contrato y
+   una vista previa de los importes derivados. */
+function empContratoForm(){ const el=document.getElementById('empContrato'); return el ? el.value : 'Proceso'; }
+function empFormActualizar(){
+  const tipo = empContratoForm();
+  document.querySelectorAll('#page-empleados [data-contrato]').forEach(f=>{
+    f.style.display = f.dataset.contrato.split(' ').includes(tipo) ? '' : 'none';
+  });
+  const n = id => parseFloat((document.getElementById(id)||{}).value)||0;
+  const e = editEmpId ? S.emp.find(x=>x.id===editEmpId) : null;
+  const condId = (editCondId && editCondId!=='__nueva__') ? editCondId : (e ? (condicionActual(e)||{}).id : null);
+  const hs = e && condId ? empHorasSemanales(e.id, condId) : 0;
+  const pv = document.getElementById('empPreview'); if(!pv) return;
+  if(tipo==='Libre'){ pv.innerHTML = 'Pago por quincena = horas efectivas trabajadas × sueldo por hora.'; return; }
+  const c = { tipoContrato:tipo, sueldoBruto:n('empBruto'), planillaMensual:n('empSueldoP'), afpComision:n('empAFP'), ajustePlanilla:n('empAjuste') };
+  const p = condPagos(c, hs);
+  pv.innerHTML = `<b>Calculado:</b> sueldo mensual ${money(p.mensual)}`
+    + (tipo==='Planilla' ? ` · sueldo transferencia ${money(p.transfMensual)} · pago quincenal planilla ${money(p.planQ)}` : '')
+    + ` · pago quincenal transferencia ${money(p.transfQ)}`
+    + (p.horaCalc>0 ? ` · sueldo por hora calculado ${money(p.horaCalc)}` : '');
+}
+function empFormInit(){
+  const sel = document.getElementById('empContrato'); if(!sel) return;
+  sel.onchange = empFormActualizar;
+  ['empBruto','empSueldoP','empAFP','empAjuste'].forEach(id=>{ const el=document.getElementById(id); if(el) el.oninput = empFormActualizar; });
+  empFormActualizar();
 }
 let empVerInactivos = false;   // filtro de la lista: por defecto solo activos
 let empVerNoVigentes = false;  // filtro de la lista: por defecto solo condiciones vigentes
@@ -10248,17 +10432,20 @@ function renderConsolidado(serie){
       return null;
     }
     // Igual que en la Boleta: el importe proviene de la condición del período.
-    const sueldoPlanilla = Number(r.sueldoPlanilla ?? emp.sueldoPlanilla) || 0;
-    // Sueldo transferencia = Total a pagar - Sueldo planilla
-    const sueldoTransfer = r.totalPagar - sueldoPlanilla;
+    // Sueldo planilla / transferencia: ver repartoPago (la transferencia negativa pasa a planilla).
+    const { sueldoPlanilla, sueldoTransfer } = repartoPago(
+      { sueldoPlanilla: Number(r.sueldoPlanilla ?? emp.sueldoPlanilla) || 0, totalPagar: r.totalPagar }, PER.year, PER.month, PER.q);
     return {nombre:emp.nombre, esLibre:r.esLibre===true,
+      pagoIngreso: Number(r.pagoIngreso)||0, horasIngreso: Number(r.horasIngreso)||0, ingresoDiferido: r.ingresoDiferido||null,
       /* pagoHoras: lo que el libre gana por horas efectivas. Es el equivalente
          a `base` de un empleado con sueldo quincenal, y hace auditable su
          Total a Pagar con la misma fórmula de columnas. */
       pagoHoras: Number(r.totalHorasEfectivas ?? 0),
       sueldoHora:Number(r.sueldoHora ?? emp.sueldoHora)||0, base:r.base, horasEf:r.tot.horasEf, horasProg:r.tot.horasProg,
-      horasExtra:r.tot.horasExtra, pagoExtraHoras:r.tot.pagoExtraHoras, descAuto:r.tot.descAuto,
-      descManual:r.tot.descManual, pagoManual:r.tot.pagoManual,
+      /* Con ingreso a mitad de quincena (pago diferido) nada se paga en esta
+         quincena: los importes van en la quincena siguiente. */
+      horasExtra:r.tot.horasExtra, pagoExtraHoras:r.ingresoDiferido?0:r.tot.pagoExtraHoras, descAuto:r.tot.descAuto,
+      descManual:r.ingresoDiferido?0:r.tot.descManual, pagoManual:r.ingresoDiferido?0:r.tot.pagoManual,
       // Concepto tomado de la MISMA liquidación (no recalculado), para que las
       // columnas expliquen íntegramente el Total a Pagar.
       pagoFeriado:(r.payments||[]).filter(p=>p.tipo==='feriado').reduce((s,p)=>s+p.monto,0),
@@ -10277,8 +10464,10 @@ function renderConsolidado(serie){
     descAuto:a.descAuto+c.descAuto, descManual:a.descManual+c.descManual, pagoManual:a.pagoManual+c.pagoManual,
     pagoFeriado:a.pagoFeriado+c.pagoFeriado,
     bonoPuntualidad:a.bonoPuntualidad+c.bonoPuntualidad, total:a.total+c.total,
+    pagoIngreso:a.pagoIngreso+c.pagoIngreso,
     sueldoPlanilla:a.sueldoPlanilla+c.sueldoPlanilla, sueldoTransfer:a.sueldoTransfer+c.sueldoTransfer
-  }),{base:0,horasExtra:0,pagoExtraHoras:0,descAuto:0,descManual:0,pagoManual:0,pagoFeriado:0,bonoPuntualidad:0,total:0,sueldoPlanilla:0,sueldoTransfer:0});
+  }),{base:0,horasExtra:0,pagoExtraHoras:0,descAuto:0,descManual:0,pagoManual:0,pagoFeriado:0,bonoPuntualidad:0,pagoIngreso:0,total:0,sueldoPlanilla:0,sueldoTransfer:0});
+  const hayIng = _consolidado.some(c=>c.pagoIngreso>0);   // columna «Horas de ingreso» solo si hay alguien con pago diferido
 
   // Auditoría: las columnas de conceptos deben explicar íntegramente el Total
   // a Pagar de cada empleado. Se registra cualquier descuadre en vez de
@@ -10289,7 +10478,7 @@ function renderConsolidado(serie){
        debe explicar su Total a Pagar. Antes se saltaba la comprobación, de
        modo que un descuadre en un empleado libre pasaba inadvertido. */
     const baseC = c.esLibre ? (c.pagoHoras||0) : c.base;
-    const esperado=baseC+c.pagoExtraHoras+c.pagoManual+c.pagoFeriado+c.bonoPuntualidad-c.descAuto-c.descManual;
+    const esperado=baseC+c.pagoExtraHoras+c.pagoManual+c.pagoFeriado+c.bonoPuntualidad+c.pagoIngreso-c.descAuto-c.descManual;
     if(Math.abs(esperado-c.total)>0.005){
       console.error('[Consolidado] DESCUADRE columnas vs Total a Pagar', {
         empleado:c.nombre, periodo:`${PER.month}/${PER.year} Q${PER.q}`,
@@ -10323,12 +10512,13 @@ function renderConsolidado(serie){
           <th class="num" style="white-space:normal;min-width:62px">Pagos<br>Extra</th>
           <th class="num" style="white-space:normal;min-width:66px">Pago<br>Feriado</th>
           <th class="num" style="white-space:normal;min-width:80px">Bono<br>Puntualidad</th>
+          ${hayIng?'<th class="num" style="white-space:normal;min-width:78px" title="Horas trabajadas desde el ingreso a mitad de la quincena anterior, que se pagan en esta">Horas de<br>ingreso</th>':''}
           <th class="num" style="white-space:normal;min-width:68px">Sueldo<br>Planilla</th>
           <th class="num" style="white-space:normal;min-width:70px">Sueldo<br>Transfer.</th>
           <th class="num" style="white-space:normal;min-width:64px">Total<br>a Pagar</th>
         </tr></thead>
         <tbody>${_consolidado.map(c=>`<tr>
-          <td>${c.nombre}${c.esLibre?` <span class="badge b-late">Libre</span><br><small style="color:var(--c-muted)">${money(c.sueldoHora)}/h × ${c.horasEf}h</small>`:''}</td>
+          <td>${c.nombre}${c.ingresoDiferido?` <span class="badge b-late" title="Ingresó a mitad de la quincena: sus horas (${c.ingresoDiferido.horas}h · ${money(c.ingresoDiferido.monto)}) se pagan en la quincena siguiente">Pago diferido</span>`:''}${c.esLibre?` <span class="badge b-late">Libre</span><br><small style="color:var(--c-muted)">${money(c.sueldoHora)}/h × ${c.horasEf}h</small>`:''}</td>
           <td class="num" title="${c.esLibre?'Pago por horas efectivas (el libre no tiene sueldo quincenal)':'Sueldo quincenal base'}">${money(c.esLibre?(c.pagoHoras||0):c.base)}${c.esLibre?'<br><small style="color:var(--c-muted)">por horas</small>':''}</td>
           <td class="num">${c.horasEf}</td>
           <td class="num" style="color:${c.esLibre?'var(--c-muted)':'inherit'}">${c.esLibre?'—':c.horasProg}</td>
@@ -10339,6 +10529,7 @@ function renderConsolidado(serie){
           <td class="num" style="color:var(--green)">${money(c.pagoManual)}</td>
           <td class="num" style="color:${c.pagoFeriado>0?'var(--green)':'var(--c-muted)'}">${c.pagoFeriado>0?money(c.pagoFeriado):'—'}</td>
           <td class="num" style="color:${c.esLibre?'var(--c-muted)':c.bonoPuntualidad>0?'var(--green)':'var(--c-muted)'}" title="${c.esLibre?'Excluido (empleado libre)':c.motivoBono}">${c.esLibre?'Excluido':c.bonoPuntualidad>0?money(c.bonoPuntualidad):'—'}${!c.esLibre?`<br><small style="color:var(--c-muted)">${c.retrasoMin.toFixed(0)} min${c.diasSinEntrada>0?' · '+c.diasSinEntrada+'d s/ent.':''}</small>`:''}</td>
+          ${hayIng?`<td class="num" style="color:${c.pagoIngreso>0?'var(--green)':'var(--c-muted)'}">${c.pagoIngreso>0?money(c.pagoIngreso)+`<br><small style="color:var(--c-muted)">${c.horasIngreso}h</small>`:'—'}</td>`:''}
           <td class="num">${money(c.sueldoPlanilla)}</td><td class="num">${money(c.sueldoTransfer)}</td><td class="num"><b>${money(c.total)}</b></td>
         </tr>`).join('')}</tbody>
         <tfoot><tr>
@@ -10346,6 +10537,7 @@ function renderConsolidado(serie){
           <td class="num">${T.horasExtra}</td><td class="num">${money(T.pagoExtraHoras)}</td>
           <td class="num">${money(T.descAuto)}</td><td class="num">${money(T.descManual)}</td>
           <td class="num">${money(T.pagoManual)}</td><td class="num">${money(T.pagoFeriado)}</td><td class="num">${money(T.bonoPuntualidad)}</td>
+          ${hayIng?`<td class="num">${money(T.pagoIngreso)}</td>`:''}
           <td class="num">${money(T.sueldoPlanilla)}</td><td class="num">${money(T.sueldoTransfer)}</td><td class="num">${money(T.total)}</td>
         </tr></tfoot>
       </table></div>
@@ -10354,10 +10546,10 @@ function renderConsolidado(serie){
 /* ---------- Exportación a CSV ---------- */
 function exportarCSV(){
   if(!_consolidado.length){ toast('Genera el consolidado primero','error'); return; }
-  const head=['Empleado','Sueldo base','Horas trabajadas','Horas programadas','Horas extra','Pago horas extra','Descuentos automaticos','Descuentos manuales','Pagos extra','Pago feriado','Bono puntualidad','Retraso mes (min)','Sueldo planilla','Sueldo transferencia','Total a pagar'];
-  const rows=_consolidado.map(c=>[c.nombre,c.base,c.horasEf,c.horasProg,c.horasExtra,c.pagoExtraHoras,c.descAuto,c.descManual,c.pagoManual,c.pagoFeriado,c.bonoPuntualidad,c.retrasoMin,c.sueldoPlanilla,c.sueldoTransfer,c.total]);
+  const head=['Empleado','Sueldo base','Horas trabajadas','Horas programadas','Horas extra','Pago horas extra','Descuentos automaticos','Descuentos manuales','Pagos extra','Pago feriado','Bono puntualidad','Retraso mes (min)','Sueldo planilla','Sueldo transferencia','Total a pagar','Horas de ingreso (diferido)'];
+  const rows=_consolidado.map(c=>[c.nombre,c.base,c.horasEf,c.horasProg,c.horasExtra,c.pagoExtraHoras,c.descAuto,c.descManual,c.pagoManual,c.pagoFeriado,c.bonoPuntualidad,c.retrasoMin,c.sueldoPlanilla,c.sueldoTransfer,c.total,c.pagoIngreso||0]);
   const T=_consolidado.reduce((a,c)=>({base:a.base+c.base,he:a.he+c.horasExtra,phe:a.phe+c.pagoExtraHoras,da:a.da+c.descAuto,dm:a.dm+c.descManual,pm:a.pm+c.pagoManual,pf:a.pf+c.pagoFeriado,bp:a.bp+c.bonoPuntualidad,sp:a.sp+c.sueldoPlanilla,st:a.st+c.sueldoTransfer,t:a.t+c.total}),{base:0,he:0,phe:0,da:0,dm:0,pm:0,pf:0,bp:0,sp:0,st:0,t:0});
-  rows.push(['TOTALES',T.base,'','',T.he,T.phe,T.da,T.dm,T.pm,T.pf,T.bp,'',T.sp,T.st,T.t]);
+  rows.push(['TOTALES',T.base,'','',T.he,T.phe,T.da,T.dm,T.pm,T.pf,T.bp,'',T.sp,T.st,T.t,_consolidado.reduce((a,c)=>a+(c.pagoIngreso||0),0)]);
   const csv=[head,...rows].map(r=>r.map(v=>{ const s=String(v).replace(/"/g,'""'); return /[",;\n]/.test(s)?`"${s}"`:s; }).join(';')).join('\n');
   const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8;'});
   const a=document.createElement('a');
@@ -10487,8 +10679,8 @@ function renderBoleta(){
      resuelve por fecha) mientras el sueldo planilla salía en 0 (valor de la
      condición de septiembre). Ahora se toma del resultado del cálculo, que ya
      lo resolvió con la condición correcta. */
-  const sueldoPlanilla = Number(r.sueldoPlanilla ?? emp.sueldoPlanilla) || 0;
-  const sueldoTransfer = r.totalPagar - sueldoPlanilla;
+  const { sueldoPlanilla, sueldoTransfer } = repartoPago(
+    { sueldoPlanilla: Number(r.sueldoPlanilla ?? emp.sueldoPlanilla) || 0, totalPagar: r.totalPagar }, PER.year, PER.month, PER.q);
   const titulo=`${MESES[PER.month-1]} ${PER.year} · ${PER.q==1?'1ª quincena (1-15)':'2ª quincena (16-fin)'}`;
 
   out.innerHTML=`
@@ -10496,6 +10688,7 @@ function renderBoleta(){
       <div class="emp-title">👤 ${emp.nombre} <small style="color:var(--c-muted);font-weight:400">(${emp.documento})</small></div>
       <p class="hint" style="margin-top:0">Periodo: <b>${titulo}</b></p>
 
+      ${r.ingresoDiferido ? `<p class="hint" style="color:var(--c-muted)">Ingreso a mitad de quincena: las horas trabajadas del ${fmtFecha(r.ingresoDiferido.desde)} al ${fmtFecha(r.ingresoDiferido.hasta)} (${r.ingresoDiferido.horas} h · ${money(r.ingresoDiferido.monto)}) se pagan junto con la quincena siguiente.</p>` : ''}
       <h3>Detalle de pagos</h3>
       <div class="table-wrap"><table>
         <thead><tr><th>Concepto</th><th class="num">Monto</th></tr></thead>
@@ -19971,7 +20164,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-22.2';
+const APP_VERSION = '2026-12-23.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
