@@ -21,7 +21,7 @@
 /* La versión de ESTE archivo. El arranque la coteja con la del index y avisa
    si no coinciden: una subida a medias deja un .mjs viejo en caché sirviendo
    código que ya se arregló, y eso costó una tarde de dar vueltas. */
-export const VERSION = '2026-12-22.2';
+export const VERSION = '2026-12-23.1';
 
 /* ── Conversiones, equivalentes a las del exportador en Python ───────────── */
 
@@ -41,6 +41,7 @@ export function hm(x){ return x ? String(x).slice(0, 5) : ''; }
 
 /** '' en lugar de null, que es como la hoja representa una celda vacía. */
 const t = x => (x === null || x === undefined) ? '' : x;
+const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 
 /* Orden estable por varias claves de texto ASCII (ids, fechas ISO).
    Se evita localeCompare a propósito: debe coincidir con el orden que produce
@@ -87,6 +88,7 @@ export function crearLector(consultar){
     const _p_condiciones_laborales = consultar('condiciones_laborales', {
       select: 'id, version, id_externo, desde, hasta, puesto, sueldo_quincenal, sueldo_planilla, ' +
               'sueldo_hora, afp_comision, ajuste_planilla, horas_cierre, es_libre, ' +
+              'tipo_contrato, sueldo_bruto, planilla_mensual, ' +
               'empleados!inner(id_externo)',
     });
     const _p_condiciones_laborales2 = consultar('condiciones_laborales', {
@@ -141,13 +143,30 @@ export function crearLector(consultar){
     for(const c of condiciones.sort(porClaves(r => r.empleados.id_externo, r => r.desde))){
       const lista = porEmpleado.get(c.empleados.id_externo) || [];
       if(c.id_externo) meta.condiciones[c.id_externo] = { id: c.id, version: c.version };
-      lista.push({
+      const cond = {
         id: c.id_externo, desde: c.desde, hasta: c.hasta || null, tipo: c.puesto,
         sueldoQuincenal: num(c.sueldo_quincenal), sueldoPlanilla: num(c.sueldo_planilla),
         sueldoHora: num(c.sueldo_hora), afpComision: num(c.afp_comision),
         ajustePlanilla: num(c.ajuste_planilla), horasCierre: num(c.horas_cierre),
         esLibre: c.es_libre === true || c.es_libre === 't',
-      });
+      };
+      /* Tipo de contrato y sueldos mensuales. Si la fila aún no los tiene, se
+         derivan igual que lo hace la app (condNormalizar en index.html):
+         bruto = 2×quincenal + AFP − ajuste; planilla mensual = 2×planilla + AFP. */
+      if (c.tipo_contrato) {
+        cond.tipoContrato = c.tipo_contrato;
+        cond.sueldoBruto = num(c.sueldo_bruto);
+        cond.planillaMensual = num(c.planilla_mensual);
+      } else if (cond.esLibre) {
+        Object.assign(cond, { tipoContrato: 'Libre', sueldoBruto: 0, planillaMensual: 0 });
+      } else if (cond.sueldoPlanilla > 0) {
+        Object.assign(cond, { tipoContrato: 'Planilla',
+          sueldoBruto: r2(2 * cond.sueldoQuincenal + cond.afpComision - cond.ajustePlanilla),
+          planillaMensual: r2(2 * cond.sueldoPlanilla + cond.afpComision) });
+      } else {
+        Object.assign(cond, { tipoContrato: 'Proceso', sueldoBruto: r2(2 * cond.sueldoQuincenal), planillaMensual: 0 });
+      }
+      lista.push(cond);
       porEmpleado.set(c.empleados.id_externo, lista);
     }
 
