@@ -7696,6 +7696,7 @@ function empHorasSemanales(empId, condicionId){
 }
 
 RENDERERS.empleados = function(){
+  if(empFiltroId && !S.emp.some(e=>String(e.id)===String(empFiltroId) && (empVerInactivos||empEsActivo(e)))) empFiltroId='';
   const el = document.getElementById('page-empleados');
 
   // ── Computed values per employee ────────────────────────────────
@@ -7745,6 +7746,10 @@ RENDERERS.empleados = function(){
           ${EMP_COLS.map(k=>`<label style="display:block;margin:4px 0;cursor:pointer"><input type="checkbox" class="empColChk" data-k="${k.k}" ${empColVisible(k.k)?'checked':''}> ${k.t}</label>`).join('')}
           <button class="btn btn-ghost btn-sm" id="empColsReset" type="button" style="margin-top:6px">Restablecer</button>
         </div>
+        <select id="empFiltroSel" title="Filtrar por empleado" style="max-width:240px">
+          <option value="">Todos los empleados</option>
+          ${S.emp.filter(e=>empVerInactivos||empEsActivo(e)).slice().sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),'es')).map(e=>`<option value="${String(e.id).replace(/"/g,'&quot;')}" ${String(e.id)===String(empFiltroId)?'selected':''}>${String(e.nombre).replace(/&/g,'&amp;').replace(/</g,'&lt;')}${empEsActivo(e)?'':' (inactivo)'}</option>`).join('')}
+        </select>
         <label class="pill"><input type="checkbox" id="empVerInact" ${empVerInactivos?'checked':''}> Mostrar inactivos${S.emp.some(e=>!empEsActivo(e)) ? ` (${S.emp.filter(e=>!empEsActivo(e)).length})` : ''}</label>
         <label class="pill"><input type="checkbox" id="empVerNoVig" ${empVerNoVigentes?'checked':''}> Mostrar no vigentes${(()=>{ const n=S.emp.filter(e=>empVerInactivos||empEsActivo(e)).reduce((a,e)=>{ const cs=condicionesDe(e); return a+cs.filter(c=>!empCondVigenteLista(cs,c)).length; },0); return n?` (${n})`:''; })()}</label>
         <span class="hint" style="margin:0">Un empleado inactivo no aparece en listas, cuadrante ni propinas; «no vigente» = condición con fecha de cese (si solo hay una, se considera vigente). En Consolidado, Cálculo y Boletas solo sale en los períodos en que trabajó.</span>
@@ -7787,6 +7792,7 @@ RENDERERS.empleados = function(){
 
   document.getElementById('empSave').onclick = empSave;
   document.getElementById('empVerInact').onchange = (ev)=>{ empVerInactivos = ev.target.checked; RENDERERS.empleados(); };
+  document.getElementById('empFiltroSel').onchange = (ev)=>{ empFiltroId = ev.target.value; RENDERERS.empleados(); };
   document.getElementById('empColsBtn').onclick = ()=>{ const pn=document.getElementById('empColsPanel'); pn.style.display = pn.style.display==='none' ? 'block' : 'none'; };
   document.querySelectorAll('.empColChk').forEach(ch=>{ ch.onchange = ()=>{ empColSet(ch.dataset.k, ch.checked); RENDERERS.empleados(); document.getElementById('empColsPanel').style.display='block'; }; });
   document.getElementById('empColsReset').onclick = ()=>{ empColsReset(); RENDERERS.empleados(); };
@@ -7999,8 +8005,10 @@ function empCondVigenteLista(conds, cond){
   return !cond || conds.length <= 1 || !cond.hasta;
 }
 /* Filas (condiciones) de un empleado que pasan los filtros de la lista. */
+let empFiltroId = '';          // filtro por empleado ('' = todos)
 function empFilasLista(e){
   if(!(empVerInactivos || empEsActivo(e))) return [];
+  if(empFiltroId && String(e.id)!==String(empFiltroId)) return [];
   const conds = condicionesDe(e);
   const todas = conds.length ? conds : [null];
   return todas.filter(c=> empVerNoVigentes || empCondVigenteLista(conds, c));
@@ -20164,7 +20172,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-23.2';
+const APP_VERSION = '2026-12-23.3';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
