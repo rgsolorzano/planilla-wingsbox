@@ -47,19 +47,28 @@ update core.condiciones_laborales set
                           then round(2*sueldo_planilla + afp_comision, 2) else 0 end
 where tipo_contrato is null;
 
--- 3) Guardar los permisos actuales de la función y reemplazarla ---------------
-create temp table _permisos_fn on commit drop as
-  select a.grantee from pg_proc p
-  cross join lateral aclexplode(p.proacl) a
-  where p.oid = 'core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer)'::regprocedure
-    and a.privilege_type = 'EXECUTE';
-create temp table _fn_tenia_acl on commit drop as
-  select (p.proacl is not null) as tiene
-  from pg_proc p
-  where p.oid = 'core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer)'::regprocedure;
+-- 3) Reemplazar la función conservando sus permisos ---------------------------
+-- Todo en UN bloque (sin tablas temporales: el editor puede separar sentencias).
+-- Permisos: los de la función anterior; si ya no existe (reintento), los de
+-- core.guardar_empleado, que se publica igual.
+do $bloque$
+declare
+  v_acl aclitem[];
+  v_viejo regprocedure := to_regprocedure('core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer)');
+  v_nuevo regprocedure;
+  r record;
+begin
+  if v_viejo is not null then
+    select proacl into v_acl from pg_proc where oid = v_viejo;
+  else
+    select p.proacl into v_acl from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'core' and p.proname = 'guardar_empleado' limit 1;
+  end if;
 
-drop function core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer);
+  drop function if exists core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer);
+  drop function if exists core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer,text,numeric,numeric);
 
+  execute $fn$
 create function core.guardar_condicion_laboral(
   p_clave text, p_id_externo text, p_empleado uuid, p_desde date,
   p_hasta date DEFAULT NULL::date, p_puesto text DEFAULT NULL::text, p_es_libre boolean DEFAULT false,
@@ -70,7 +79,7 @@ create function core.guardar_condicion_laboral(
  RETURNS jsonb
  LANGUAGE plpgsql
  SET search_path TO 'core', 'public'
-AS $function$
+AS $cuerpo$
 declare
   v_previo jsonb; v_actual core.condiciones_laborales%rowtype; v_filas integer; v_result jsonb;
   v_tipo text;
@@ -155,21 +164,19 @@ begin
 
   if p_clave is not null then perform audit.fn_idem_guardar(p_clave, 'guardar_condicion_laboral', v_result); end if;
   return v_result;
-end $function$;
+end $cuerpo$
+  $fn$;
 
--- 4) Restituir los permisos que tenía la función anterior ----------------------
-do $$
-declare r record;
-begin
-  if exists (select 1 from _fn_tenia_acl where tiene) then
-    revoke all on function core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer,text,numeric,numeric) from public;
-    for r in select grantee from _permisos_fn where grantee <> 0 loop
-      execute format('grant execute on function core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer,text,numeric,numeric) to %I',
-                     (select rolname from pg_roles where oid = r.grantee));
+  v_nuevo := to_regprocedure('core.guardar_condicion_laboral(text,text,uuid,date,date,text,boolean,numeric,numeric,numeric,numeric,numeric,numeric,integer,text,numeric,numeric)');
+  if v_acl is not null then
+    execute format('revoke all on function %s from public', v_nuevo);
+    for r in select grantee, privilege_type from aclexplode(v_acl) where privilege_type = 'EXECUTE' loop
+      execute format('grant execute on function %s to %s', v_nuevo,
+        case when r.grantee = 0 then 'public' else quote_ident((select rolname from pg_roles where oid = r.grantee)) end);
     end loop;
-    if not exists (select 1 from _permisos_fn where grantee = 0) then null; end if;
   end if;
-end $$;
+end
+$bloque$;
 
 commit;
 
