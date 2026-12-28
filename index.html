@@ -7164,6 +7164,7 @@ const COT_REFRESCOS = [
   { nombre:'JARRA LIMONADA',      platos:['JARRA LIMONADA (1 L) JARRA NORMAL'] },
   { nombre:'JARRA MARACUYÁ',      platos:['JARRA MARACUYÁ (1 L) - COMBO','JARRA MARACUYÁ (1 L) JARRA DE COMBO','JARRA MARACUYÁ (1 L) JARRA NORMAL'] },
   { nombre:'VASO DE CHICHA',      platos:['VASO DE CHICHA ALMUERZO','VASO DE CHICHA BURGER/SALCHI','VASO DE CHICHA NORMAL'] },
+  { nombre:'CHICHA PERSONAL',     platos:[], productos:['CHICHA PERSONAL'] },   // producto de IDBI directo (sin plato en el catálogo)
   { nombre:'VASO DE MARACUYÁ',    platos:['VASO DE MARACUYÁ ALMUERZO','VASO DE MARACUYÁ BURGER/SALCHI','VASO DE MARACUYÁ NORMAL'] },
 ];
 // Sin tildes, mayúsculas ni espacios: «(1L)» y «(1 L)» son el mismo plato.
@@ -7238,6 +7239,7 @@ async function cotCargarVentas(desde, hasta, opts={}){
             if(!pl || !pl.producto_idbi){ ref.sinPlato.push(nombrePlato); continue; }
             prodDeFila.set(vpdNormalizar(pl.producto_idbi), g.nombre);   // un producto = una sola vez
           }
+          for(const prod of (g.productos||[])) prodDeFila.set(vpdNormalizar(prod), g.nombre);   // filas ligadas directo al producto de IDBI
         }
         for(const x of filasVentas){
           const fila = prodDeFila.get(vpdNormalizar(x.p)); if(!fila) continue;
@@ -20172,7 +20174,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-23.5';
+const APP_VERSION = '2026-12-28.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
