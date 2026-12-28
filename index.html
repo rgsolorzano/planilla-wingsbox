@@ -641,6 +641,36 @@
     .sidebar.collapsed .nav button{justify-content:flex-start;font-size:14px;padding:12px 18px}
     .main{padding:16px}
   }
+
+  /* ── Celulares: columna fija de NOMBRES compacta ─────────────────────────
+     En pantallas estrechas el nombre (columna fija a la izquierda) ocupaba
+     casi la mitad del ancho. Aquí se reduce el ancho, el tamaño del texto y
+     el relleno, y el nombre sigue en varias líneas (salto de línea). Las
+     etiquetas (mín, unidad, botellas) pasan a ser más chicas y fluyen debajo
+     del nombre en vez de flotar a la derecha. Aplica a: Consolidado de stock
+     de bebidas (Cotejos y Stock), Cotejo de licores, Consolidado de
+     inventario, Consolidado general de ventas, Registrar stock/producción y
+     las demás listas con primera columna fija.                              */
+  @media(max-width:768px){
+    .mx-table .mx-fix{min-width:70px;max-width:88px;width:80px;white-space:normal;word-break:break-word;font-size:10px;line-height:1.15;padding:3px 4px}   /* white-space:normal: «.mx-table td» imponía nowrap y el nombre no se partía */
+    .mx-table thead .mx-fix{font-size:9px;letter-spacing:0}
+    .mx-table .mx-fix .badge{font-size:8px!important;padding:0 4px;float:none!important;display:inline-block;margin:1px 2px 0 0;vertical-align:middle}
+    .mx-table th,.mx-table td{padding:3px 4px}
+    .cotejo-col-licor,.cotejo-corner{min-width:70px;max-width:88px;width:80px;font-size:10px;line-height:1.15;padding:3px 4px}
+    .table-wrap table thead th:first-child,
+    .table-wrap table tbody td:first-child,
+    .table-wrap table tfoot td:first-child{
+      min-width:0;width:84px;max-width:92px;white-space:normal;word-break:break-word;
+      font-size:10px;line-height:1.15;padding:4px 5px
+    }
+    .table-wrap table thead th:first-child{font-size:9px;letter-spacing:0}
+    /* Consolidado general de ventas: solo el PLATO queda fijo; grupo, precio y
+       margen se desplazan con la tabla (antes las 4 columnas fijas sumaban ~385px). */
+    .anal-table .anal-fix[style*="left:0"]:not([colspan]){position:static!important;min-width:70px!important;font-size:9px}
+    .anal-table .anal-fix[style*="left:85px"]{left:0!important;min-width:100px!important;max-width:110px;font-size:10px;line-height:1.15;padding:3px 4px}
+    .anal-table .anal-fix[style*="left:245px"],
+    .anal-table .anal-fix[style*="left:315px"]{position:static!important;min-width:54px!important;font-size:10px;padding:3px 4px}
+  }
 </style>
 </head>
 <body>
@@ -20174,7 +20204,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-28.1';
+const APP_VERSION = '2026-12-28.2';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
