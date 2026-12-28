@@ -882,12 +882,15 @@ function rangoUlt3DiasCompletos(){
    quepan más datos; siguen siendo iguales en todos los cuadros, así que los días
    se mantienen alineados. Se evalúa al dibujar (getters). */
 const alinMovil = () => !!(window.matchMedia && window.matchMedia('(max-width:768px)').matches);
-const ALIN = { get primera(){ return alinMovil() ? 92 : 240; }, get dia(){ return alinMovil() ? 150 : 210; }, get fin(){ return alinMovil() ? 100 : 130; } };
+const ALIN = { get primera(){ return alinMovil() ? 100 : 240; }, get dia(){ return alinMovil() ? 150 : 210; }, get fin(){ return alinMovil() ? 84 : 130; } };
+// Ancho de CADA subcolumna en celulares según cuántas tiene el día (3 = cotejos/licores, 2 = stock, 1 = platos).
+const ALIN_SUB_MOVIL = { 1:62, 2:56, 3:50 };
+const alinDia = subcols => (alinMovil() && subcols) ? ALIN_SUB_MOVIL[subcols]*subcols : ALIN.dia;
 function alinColgroup(subcols, ndias, conFin){
-  const w = ALIN.dia / subcols;
+  const w = alinDia(subcols) / subcols;
   return `<colgroup><col style="width:${ALIN.primera}px">${`<col style="width:${w}px">`.repeat(subcols*ndias)}${conFin?`<col style="width:${ALIN.fin}px">`:''}</colgroup>`;
 }
-const alinAncho = (ndias, conFin) => ALIN.primera + ALIN.dia*ndias + (conFin ? ALIN.fin : 0);
+const alinAncho = (ndias, conFin, subcols) => ALIN.primera + alinDia(subcols)*ndias + (conFin ? ALIN.fin : 0);
 /* Últimos 3 días calendario terminando HOY (hoy y los dos anteriores).
    Con hoy = 11/12/2026 → 09/12/2026 … 11/12/2026. */
 function rangoUlt3DiasHastaHoy(){
@@ -7487,7 +7490,7 @@ function cotejosCuadroHTML(){
       </div>
       <p class="hint" style="margin-top:0"><b>Diferencia = Ventas − Consumo</b>. Un guion (—) significa que falta el conteo físico para calcular el consumo; nunca es un cero.${rangoCalc}</p>
       ${!periodos.length ? `<p class="empty">Selecciona un rango de fechas válido.</p>`
-        : `<div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(periodos.length,false)}px">
+        : `<div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(periodos.length,false,3)}px">
              ${alinColgroup(3, periodos.length, false)}
              <thead>
                <tr><th class="mx-fix" rowspan="2">Bebida</th>${thPer}</tr>
@@ -16117,7 +16120,7 @@ function licVentasResultadoHTML(){
       ? `<div class="empty">Ningún plato coincide con «${plEsc(licVentasFiltro.trim())}».</div>`
       : `<div class="empty">No hay platos de los grupos ${LIC_VENTAS_GRUPOS.join(' y ')} en el catálogo de Platos.</div>`);
   const horaLect = new Date(licVentas.t).toLocaleTimeString('es-PE', { hour:'2-digit', minute:'2-digit' });
-  return `<div class="mx-outer" style="border-radius:0"><table class="mx-table alin-dias" style="width:${alinAncho(fechas.length,true)}px">
+  return `<div class="mx-outer" style="border-radius:0"><table class="mx-table alin-dias" style="width:${alinAncho(fechas.length,true,1)}px">
       ${alinColgroup(1, fechas.length, true)}
       <thead><tr><th class="mx-fix">Plato</th>${hdr}<th class="num" style="border-left:2px solid #c4b5fd">Total</th></tr></thead>
       <tbody>${cuerpo}</tbody></table></div>
@@ -16252,7 +16255,7 @@ RENDERERS.cotejoLicores = function(){
         <div class="item total"><div class="l">Consumo acumulado total</div><div class="v">${totAcum.toFixed(1)} oz</div></div>
       </div>
       <div class="cotejo-outer">
-        <table class="cotejo-table alin-dias" style="width:${alinAncho(fechas.length,true)}px">
+        <table class="cotejo-table alin-dias" style="width:${alinAncho(fechas.length,true,3)}px">
           ${alinColgroup(3, fechas.length, true)}
           <thead>
             <tr>
@@ -17021,7 +17024,7 @@ function consBebTablaHTML(){
     (d.nEst ? `<p class="hint" style="margin:-4px 0 8px"><b style="color:#1d4ed8"><i>~N</i></b> en azul = <b>estimado</b> de hoy (Inv. de ayer ± movimientos − ventas de ayer), solo cervezas y gaseosas. Se reemplaza por el valor real al registrar el inventario de hoy.</p>` : '')+
     ((!d.hayDatos && d.bebidas.length) ? `<div class="empty">No hay registros de stock en el rango seleccionado.</div>` :
      !d.bebidas.length ? `<div class="empty">No hay bebidas que coincidan con los filtros.</div>` : `
-    <div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(d.fechas.length,false)}px">
+    <div class="mx-outer"><table class="mx-table alin-dias" style="width:${alinAncho(d.fechas.length,false,2)}px">
       ${alinColgroup(2, d.fechas.length, false)}
       <thead>
         <tr><th class="mx-fix" rowspan="2">Bebida</th>${d.theadFechas}</tr>
@@ -20210,7 +20213,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-28.4';
+const APP_VERSION = '2026-12-28.5';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
