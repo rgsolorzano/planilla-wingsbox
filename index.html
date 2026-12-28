@@ -656,6 +656,8 @@
     .mx-table thead .mx-fix{font-size:9px;letter-spacing:0}
     .mx-table .mx-fix .badge{font-size:8px!important;padding:0 4px;float:none!important;display:inline-block;margin:1px 2px 0 0;vertical-align:middle}
     .mx-table th,.mx-table td{padding:3px 4px}
+    .alin-dias thead th{white-space:normal;word-break:normal;overflow-wrap:normal;font-size:8px;letter-spacing:0;line-height:1.1;padding:3px 1px}
+    .alin-dias td{padding:3px 2px}
     .cotejo-col-licor,.cotejo-corner{min-width:70px;max-width:88px;width:80px;font-size:10px;line-height:1.15;padding:3px 4px}
     .table-wrap table thead th:first-child,
     .table-wrap table tbody td:first-child,
@@ -876,7 +878,11 @@ function rangoUlt3DiasCompletos(){
    usan una primera columna del mismo ancho y un bloque de día del mismo ancho,
    repartido entre las subcolumnas de cada una (3 en Cotejos y licores, 2 en
    Stock, 1 en Platos). Requiere table-layout:fixed (clase .alin-dias). */
-const ALIN = { primera:240, dia:210, fin:130 };
+/* En celulares (<=768px) la primera columna y el bloque de día se achican para que
+   quepan más datos; siguen siendo iguales en todos los cuadros, así que los días
+   se mantienen alineados. Se evalúa al dibujar (getters). */
+const alinMovil = () => !!(window.matchMedia && window.matchMedia('(max-width:768px)').matches);
+const ALIN = { get primera(){ return alinMovil() ? 92 : 240; }, get dia(){ return alinMovil() ? 195 : 210; }, get fin(){ return alinMovil() ? 100 : 130; } };
 function alinColgroup(subcols, ndias, conFin){
   const w = ALIN.dia / subcols;
   return `<colgroup><col style="width:${ALIN.primera}px">${`<col style="width:${w}px">`.repeat(subcols*ndias)}${conFin?`<col style="width:${ALIN.fin}px">`:''}</colgroup>`;
@@ -20204,7 +20210,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-28.2';
+const APP_VERSION = '2026-12-28.3';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
