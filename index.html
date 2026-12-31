@@ -1701,6 +1701,32 @@ const TARDANZA_ACUM_LIMITE = 4;      // el descuento adicional nace en la 5.ª
    Cambiar solo este valor mueve la vigencia de la regla. */
 const COMPENSA_TARDANZA_DESDE = '2026-11-01';
 
+/* ENTRADA ANTICIPADA que compensa una salida anticipada (vigente desde el
+   16/12/2026, inicio de la quincena en que se introduce; antes el cálculo es
+   exactamente el anterior). Si el empleado llega ANTES de su hora de entrada y
+   además se va antes de su hora de salida, la salida anticipada se descontaba
+   completa (hasta su hora de salida) sin reconocer las horas ya trabajadas antes
+   de su horario. Ahora esas horas completas de antelación se reconocen como
+   HORAS EXTRA, topadas por las horas de salida anticipada (solo compensan ese
+   descuento, nunca generan un pago neto por sí solas). Si NO hay salida
+   anticipada no se hace nada: las horas de antelación ya están dentro de las
+   horas efectivas y se pagan como horas extra por la regla de siempre, así que
+   no se cuentan dos veces. Ej.: horario 17:00-23:00, entra 16:00 y sale 18:00 →
+   salida anticipada 5 h, entrada anticipada 1 h → neto −4 h (= las 4 h que
+   faltan de las 6 programadas, porque trabajó 2). */
+const ENTRADA_ANT_DESDE = '2026-12-16';
+// Horas COMPLETAS trabajadas antes de la hora de entrada programada, con el mismo
+// redondeo de la entrada que usan las horas efectivas (pasada la :30 no cuenta la hora).
+function horasEntradaAnticipada(entradaReal, entradaProg){
+  const real=hmToMin(entradaReal), prog=hmToMin(entradaProg);
+  if(real==null||prog==null) return 0;
+  const rem = real % 60;
+  const inEff = (real - rem) + (rem > 30 ? 60 : 0);
+  const antes = prog - inEff;
+  if(antes < 60 || antes > 12*60) return 0;   // >12 h: no es una llegada temprana, es otro turno/cruce
+  return Math.floor(antes / 60);
+}
+
 // Minutos de retraso reales (nunca negativos; llegar antes no es tardanza).
 function minutosTardanza(entradaReal, entradaProg){
   const real=hmToMin(entradaReal), prog=hmToMin(entradaProg);
@@ -2292,7 +2318,12 @@ function calcDiaCondicion(emp, fecha){
      la suma de los días cuadre con el total. */
   const descAuto = redondearSoles(horasDescAuto * (emp.sueldoHora||0) + descFalta);
 
-  const horasExtra = calcHorasExtra(horasEf, horasProg);
+  // Entrada anticipada que compensa la salida anticipada (ver ENTRADA_ANT_DESDE).
+  let horasEntradaAnt = 0;
+  if(!libre && debeTrabajar && !esFalta && hSal > 0 && entradaReal && String(fecha) >= ENTRADA_ANT_DESDE){
+    horasEntradaAnt = Math.min(horasEntradaAnticipada(entradaReal, hor.entrada), hSal);
+  }
+  const horasExtra = calcHorasExtra(horasEf, horasProg) + horasEntradaAnt;
   const pagoExtraHoras = horasExtra * (emp.sueldoHora||0);
   // ── Pago automático por trabajar en FERIADO ──────────────────────────────
   // Horas efectivamente trabajadas (vigentes, ya con precedencia manual) x
@@ -2312,7 +2343,7 @@ function calcDiaCondicion(emp, fecha){
   const totalDia = pagoManual + pagoExtraHoras + pagoFeriado - descManual - descAuto;
 
   return {
-    fecha, entradaReal, salidaReal, horasEf, horasProg, horasExtra, feriado, pagoFeriado,
+    fecha, entradaReal, salidaReal, horasEf, horasProg, horasExtra, horasEntradaAnt, feriado, pagoFeriado,
     hTard, hTardOriginal, horasTardExoneradas, exoActiva:exo.activa, minTardanza, minTardBruta, minCompensados, cuentaTardanza, hSal, horasDescAuto, descAuto, descFalta, descManual, pagoManual, pagoExtraHoras,
     descManualList, pagoExtraList, faltaMarc, esFalta, salidaAsumida, esPayday, libre, tipoLibre, debeTrabajar, totalDia,
     esPendiente:false // día pasado evaluado normalmente
@@ -2593,7 +2624,7 @@ function calcQuincenaBase(emp, year, month, q, fechasSeg, condSeg){
     }
     dias.forEach(d=>{
       if(d.pagoExtraHoras>0) payments.push({fecha:d.fecha, tipo:'horasExtra',
-        descripcion:`Horas extra (${d.horasExtra}h)`, monto:d.pagoExtraHoras, meta:{horas:d.horasExtra}});
+        descripcion:`Horas extra (${d.horasExtra}h${d.horasEntradaAnt>0?', '+d.horasEntradaAnt+'h por entrada anticipada':''})`, monto:d.pagoExtraHoras, meta:{horas:d.horasExtra}});
       /* FERIADO. Para un empleado LIBRE el feriado es un concepto aparte que
          se paga ADEMÁS de las horas, y esas mismas horas ya las declara la
          fila 'horasTrabajadas' del mismo día. Si aquí se repitieran en
@@ -10314,6 +10345,7 @@ function renderCalculo(serie){
       // Compensación de tardanza con sobretiempo: informativo, no es descuento.
       if(d.minCompensados>0) detDescAuto.push(`<span style="color:var(--c-ok,#15803d)">Tardanza ${d.minTardBruta} min: ${d.minCompensados} min compensados con sobretiempo</span>`);
       if(d.hSal>0) detDescAuto.push(`Salida anticipada (${d.hSal}h)`);
+      if(d.horasEntradaAnt>0) detDescAuto.push(`<span style="color:var(--c-ok,#15803d)">Entrada anticipada ${d.horasEntradaAnt}h: compensa la salida anticipada (se paga como hora extra)</span>`);
       if(d.horasFaltaMarc>0) detDescAuto.push(`Falta marcación (${d.horasFaltaMarc}h)`);
       const detDesc=[...detDescAuto, ...d.descManualList.map(x=>`${x.tipo}: ${money(x.monto)}`)].join('<br>');
       const detPago=d.pagoExtraList.map(x=>`${x.tipo}: ${money(x.monto)}`).join('<br>') || '';
@@ -20213,7 +20245,7 @@ const SES_KEYS = { borrador:'ses_borrador', version:'ses_appVersion', recarga:'s
 // despliegue: conviene incrementarla en cada publicación, pero la detección ya
 // no depende de ello (ver «Versión de la aplicación» más abajo: la firma del
 // documento servido cambia sola aunque esta constante se quede atrás).
-const APP_VERSION = '2026-12-28.5';
+const APP_VERSION = '2026-12-31.1';
 let sesionExpiradaAvisada = false;
 
 // ── Borradores de formulario ──────────────────────────────────────────────
